@@ -65,6 +65,8 @@ def value(rng, depth=0):
         return rng.choice(NUMBERS)
     if kind == "bool":
         return rng.random() < 0.5
+    if kind == "null":
+        return None
     if kind == "list":
         return [value(rng, depth + 1) for _ in range(rng.randrange(4))]
     return {rng.choice(KEYS): value(rng, depth + 1) for _ in range(rng.randrange(5))}
