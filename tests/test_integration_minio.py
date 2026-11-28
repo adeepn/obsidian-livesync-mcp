@@ -267,8 +267,9 @@ async def test_sibling_writers(minio, monkeypatch):
         leaf["_rev"] for leaf in leaves if leaf["_rev"] != winner["_rev"]]
     actual = await reader.read_note("shared.md")
     assert actual["rev"] == winner["_rev"]
+    # Replay stores a chunk as a document; a fresh reader holds no chunk file.
     bodies = {
-        reader._store._chunk_path(leaf["children"][0]).read_text(encoding="utf-8")
+        reader._store.winner(leaf["children"][0])["data"]
         for leaf in leaves
     }
     assert bodies == {"First sibling", "Second sibling"}
