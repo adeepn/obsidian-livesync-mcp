@@ -752,11 +752,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         )
         metas: list[NoteMeta] = []
         for doc_id in store.note_ids():
-            try:
-                doc = store.winner(doc_id)
-            except ValueError:
-                logger.error('skipping note <omitted>: winning revision is not named by the tree')
-                continue
+            doc = store.winner(doc_id)
             if doc is None:
                 continue
             try:
@@ -858,11 +854,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         store = self._require_store("iterate_texts")
         candidates: list[NoteMeta] = []
         for doc_id in store.note_ids():
-            try:
-                doc = store.winner(doc_id)
-            except ValueError:
-                logger.error('skipping note <omitted>: winning revision is not named by the tree')
-                continue
+            doc = store.winner(doc_id)
             if doc is None:
                 continue
             path = doc.get("path")
