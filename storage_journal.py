@@ -53,6 +53,7 @@ import re
 import secrets
 import sqlite3
 import time
+import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,7 +68,7 @@ from journal_codec import (
 )
 from content_splitter import ContentSplitter, SplitterRefusal, _js_truthy, chunk_id_for_piece
 from journal_store import EncryptedNoteError, JournalStore
-from revision_tree import REVS_LIMIT, forced_ancestor, valid_rev
+from revision_tree import REVS_LIMIT, forced_revision, valid_rev
 from livesync_format import (
     PATH_IDENTITY_LEGACY,
     ForbiddenPathError,
@@ -1032,42 +1033,53 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                 "note changed concurrently; re-read and retry"
             )
 
-    def _next_revision(self, body: dict, base: dict | None) -> dict:
+    def _next_revision(self, body: dict, base: dict | None, hashed: bool = False) -> dict:
         """Give ``body`` a new revision below ``base``, never below a copied source.
 
         A device's ``put`` with ``force`` takes the base's revision for the
         new revision's only ancestor and lets the tree merge find it
         (pouchdb-core ``transformForceOptionToNewEditsOption``) in the tree of
         the document written, which over a shared slot is not the document
-        the base was read from. Where that tree names it, the chain published is the one a device then reports
+        the base was read from. The base's generation is its own, and the
+        chain published is the new revision's path in that tree once the
+        adapter's merge has attached it there (``revision_tree.forced_merge``):
+        over a chain that repeats a hash it is longer than a read reports,
+        and where several branches hold the base it is the merge that picks
+        the branch. The chain published is the one a device then reports
         (the stemmed path from the tree's root, pouchdb-core ``get`` with
-        ``revs: true``), cut so the new revision keeps at most the device's
-        limit. Where the tree does not name it, the new revision is a root
-        above the hash the base spells, as it is on a device; the leaves
-        there stay as conflicts. An absent base starts a new tree. A revision
-        of a format core refuses, or a generation beyond 2^53 that a double
-        cannot hold the next of, is refused.
+        ``revs: true``). Where the tree does not hold the base, the merge
+        attaches the new revision as a root above the hash the base spells,
+        as it does on a device; the leaves there stay as conflicts. An absent
+        base starts a new tree. The revision is named by the base's
+        generation plus one (``revision_tree.forced_revision``): over a first
+        revision at 0 it is 1, and from 2^53 on, where a double holds no next
+        integer, a sibling of the base's. A revision core refuses is refused,
+        as a device refuses it.
+
+        The id of the revision is a uuid's where the plugin's ``put`` names
+        the revision itself, as it does over a base a raw ``get`` handed
+        (pouchdb-utils ``rev``), and a value drawn uniformly where the put
+        names none and PouchDB hashes the document instead: over a
+        revision-deleted winner the tree names (``hashed``), or for a new
+        note. That hash is of a device's own document, which the peer does
+        not hold; a value drawn uniformly ranks the same way among ids.
         """
-        generation, ids = 0, []
+        rev_hash = secrets.token_hex(16) if base is None or hashed else uuid.uuid4().hex
+        written, revisions = f"1-{rev_hash}", {"start": 1, "ids": [rev_hash]}
         if base is not None:
             rev = base.get("_rev")
             if not valid_rev(rev):
                 raise StorageError("existing note has an invalid revision")
-            position, parent = forced_ancestor(rev)
-            try:
-                reported = self._require_store("write").revision_chain(body["_id"], rev)
-            except ValueError:
-                generation, ids = position, [parent]
-            else:
-                generation, ids = reported["start"], reported["ids"][:REVS_LIMIT - 1]
-            if type(generation) is not int or not 1 <= generation < 2 ** 53:
+            # core's bulkDocs checks the revision the put named like any document's.
+            _, written = forced_revision(rev, rev_hash)
+            if not valid_rev(written):
                 raise StorageError("existing note has an invalid revision")
+            revisions = self._require_store("write").revision_after_put(body["_id"], rev, rev_hash)
         result = clone_metadata(body)
         result.pop("_conflicts", None)
         result.pop("_deleted_conflicts", None)
-        rev_hash = secrets.token_hex(16)
-        result["_rev"] = f"{generation + 1}-{rev_hash}"
-        result["_revisions"] = {"start": generation + 1, "ids": [rev_hash, *ids]}
+        result["_rev"] = written
+        result["_revisions"] = revisions
         return result
 
     def _validate_chunk_reuse(self, chunk_id: str, content: str) -> None:
@@ -1090,6 +1102,11 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                     DiagnosticCode.EXISTING_SHARED_CONTENT_CHUNK_HOLDS_DIFFERENT_DATA
                 )
             doc = store.winner(chunk_id)
+            # A chunk whose tree is there and whose body is not is missing for every
+            # reader here, and the receive path keeps the tree and so never replaces
+            # it: a note referring to it could be published but not read.
+            if doc is None and store._tree(chunk_id) is not None:
+                raise StorageError(DiagnosticCode.IS_CORRUPT_A_CONTENT_CHUNK_IS_MISSING)
             # A deleted chunk is missing on every device; never reference it again.
             if doc is not None and (
                 doc.get("e_") or _js_truthy(doc.get("deleted"))
@@ -1349,7 +1366,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             )
             body.setdefault("ctime", stamp)
         body.update(_id=doc_id, path=canonical_path(path))
-        body = self._next_revision(body, base)
+        # Only a base a raw `get` handed carries its revision into the plugin's put.
+        body = self._next_revision(body, base, hashed=store.raw_get(doc_id) is None)
         replacements = self._publish(chunks, [body], attachment_data=attachment_data)
         result = self._meta_from_doc(body)
         if replacements:
@@ -1398,7 +1416,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             source, _id=doc_id, path=canonical_path(new_path),
             mtime=int(time.time() * 1000),
         )
-        return self._next_revision(body, target)
+        return self._next_revision(
+            body, target, hashed=self._require_store("move/copy").raw_get(doc_id) is None)
 
     async def rename_note(
         self, path: str, new_path: str, *, overwrite: bool = False

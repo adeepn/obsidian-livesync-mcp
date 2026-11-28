@@ -26,6 +26,7 @@ are chosen around those conversions.
 import gzip
 import json
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -321,7 +322,7 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
         "number-exponent-overflow", "number-negative-exponent-overflow", "number-nested-overflow",
         "messy-45", "messy-50"]
     # Every other case, refused files included: the unmodified memory adapter holds the same.
-    assert len(FIXTURE["cases"]) == 611
+    assert len(FIXTURE["cases"]) == 618
 
 
 @pytest.mark.parametrize("name", ["number-integer-overflow", "number-integer-overflow-short",
@@ -406,21 +407,98 @@ def test_fixture_receives_through_the_published_database():
     assert [entry["name"] for entry in FIXTURE["writes"]] == [
         "absent", "live", "logical-deletion", "revision-tombstone", "untyped", "conflicted",
         "tombstone-above-deletion", "colon-revision", "slot-collision", "slot-collision-groups",
-        "slot-collision-deep",
+        "repeated-hash-chain", "repeated-hash-ancestors", "branch-shared-base",
+        "branch-shared-base-two-roots", "branch-shared-base-live", "slot-collision-deep",
         "slot-collision-named-tombstone", "slot-collision-tombstone", "numeric-hash",
         "missing-body", "padded-tombstone", "colon-tombstone", "missing-tombstone", "high-root",
-        "high-root-tombstone"]
+        "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
+        "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
+        "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
+        "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid"]
     for entry in FIXTURE["writes"]:
-        for result in (*entry["idb"].values(), *entry["level"].values()):
-            assert set(result) == {"base", "ok", "status", "error", "id", "generation", "ancestors", "conflicts",
-                                  "after"}
+        for attempt in (*entry["idb"].values(), *entry["level"].values()):
+            assert attempt["base"] is None or set(attempt["base"]) == {"id", "rev"}
+            if "unsettled" in attempt:
+                # The published database threw inside the put and never answered.
+                assert set(attempt) == {"base", "unsettled", "uncaught"}
+                assert attempt["unsettled"] is True and attempt["uncaught"]
+                continue
+            result = attempt["value"]
+            assert set(result) == {"ok", "status", "error", "id", "written", "generation", "ancestors",
+                                  "conflicts", "after", "replayed"} | ({"ids"} if result["ok"] else set())
             assert result["ok"] == (result["generation"] is not None)
-            assert result["ok"] or result["after"] is None
-    # Both adapters agree on every starting state but two, where the IDB adapter
-    # decodes the revision off the slot's key and the level core does not.
+            assert result["ok"] or result["after"] is None and result["replayed"] is None
+            if result["ok"]:
+                named = result["ids"]
+                assert set(named) == {"distinct", "uuid4", "hashed"}
+                # Over a base a raw get handed, the put names the revision by a uuid: another
+                # one each time, each spelled with its version and variant. Without a revision
+                # PouchDB hashes the document: the same document, the same id.
+                if named["hashed"]:
+                    assert named["distinct"] == 1
+                else:
+                    assert (named["distinct"], named["uuid4"]) == (3, True)
+            for held in result["replayed"] or []:
+                assert set(held) == {"conflicts", "after", "serves"}
+                assert held["serves"] in ("written", "other", "deleted", "missing")
+    # The revision written ranks with another leaf by its id in three states: below every uuid a
+    # device can name, so the write always wins there; among them, where either can win; and
+    # above a uuid with its variant one character early and below the greatest one, where only
+    # the greatest uuid wins. Both orders are recorded where both can happen, and what the
+    # writing database holds is recorded for the lowest order, a draw above it being drawn again.
+    assert [(entry["name"], op, len(value["replayed"])) for entry in FIXTURE["writes"]
+            for op in ("write", "delete")
+            if (value := entry["idb"][op].get("value")) and value["replayed"] and len(value["replayed"]) > 1] == [
+        ("tie-inside-the-uuids", "write", 2), ("tie-at-the-greatest-uuid", "write", 2)]
+    for name in ("tie-inside-the-uuids", "tie-at-the-greatest-uuid"):
+        tied = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)["idb"]["write"]["value"]
+        assert tied["conflicts"] == ["<the revision written>"] and tied["after"]["id"] != "n.md"
+        assert [held["serves"] for held in tied["replayed"]] == ["written", "other"]
+    below = next(entry for entry in FIXTURE["writes"] if entry["name"] == "tie-below-every-uuid")["idb"]["write"]["value"]
+    assert below["replayed"] == [{"conflicts": ["5-00000000000030000000000000000000:4-b"],
+                                  "after": {"id": "n.md", "deleted": False}, "serves": "written"}]
+    # A put without a revision — a new note, or one below a revision-deleted winner — has
+    # PouchDB hash the document; every other names the revision by a uuid, on both adapters.
+    hashed_writes = ["absent", "revision-tombstone", "tombstone-above-deletion", "colon-tombstone",
+                     "missing-tombstone", "high-root-tombstone", "zero-root-tombstone",
+                     "double-limit-tombstone", "double-edge-tombstone"]
+    for adapter in ("idb", "level"):
+        assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+                if (value := entry[adapter][op].get("value")) and value["ok"] and value["ids"]["hashed"]] == [
+            (name, "write") for name in hashed_writes]
+        assert all(value["ids"]["distinct"] == 3 and value["ids"]["uuid4"] and not value["ids"]["hashed"]
+                   for entry in FIXTURE["writes"] for op in ("write", "delete")
+                   if (value := entry[adapter][op].get("value")) and value["ok"]
+                   and entry["name"] not in hashed_writes)
+    # A digest may happen to be spelled like a uuid; only a uuid always is, over three puts.
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+            if (value := entry["idb"][op].get("value")) and value["ok"] and value["ids"]["hashed"]
+            and value["ids"]["uuid4"]] == [("absent", "write")]
+    # Both adapters agree on every starting state but where the IDB adapter decodes the
+    # revision off the slot's key and the level core does not, and where the database
+    # throws: IDB answers with an error, the level core never answers.
     assert [entry["name"] for entry in FIXTURE["writes"] if entry["idb"] != entry["level"]] == [
         "colon-revision", "slot-collision", "slot-collision-deep", "slot-collision-named-tombstone",
-        "slot-collision-tombstone"]
+        "slot-collision-tombstone", "exponent-tombstone", "exponent-tombstone-chain",
+        "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid"]
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+            if entry["idb"][op].get("value") and entry["idb"][op]["value"]["status"] == 500
+            and entry["level"][op].get("unsettled") is True] == [
+        ("exponent-tombstone", "write"), ("exponent-tombstone-chain", "write")]
+    # Bases no raw get hands, given to the put directly: core refuses a revision whose
+    # generation prints with an exponent, and at 2^53 the next generation is the base's own.
+    assert [entry["rev"] for entry in FIXTURE["handed"]] == [
+        "1000000000000000000000-x", "1" + "0" * 400 + "-x", "9007199254740992-x", "9007199254740994-x"]
+    assert [entry["idb"]["status"] for entry in FIXTURE["handed"]] == [400, 400, None, None]
+    assert all(entry["idb"] == entry["level"] for entry in FIXTURE["handed"])
+    edge = FIXTURE["handed"][2]["idb"]
+    assert (edge["written"], edge["generation"], edge["ancestors"], edge["after"], edge["replayed"]) == (
+        9007199254740992, 9007199254740991, ["x"], {"error": "missing"},
+        [{"conflicts": [], "after": {"id": "n.md", "deleted": False}, "serves": "written"}])
+    # From 2^53 on a double rounds the next generation: its own at 2^53 and at 2^53 + 1, 2^53 + 4
+    # at 2^53 + 2.
+    assert (FIXTURE["handed"][3]["idb"]["written"], FIXTURE["handed"][3]["idb"]["generation"]) == (
+        9007199254740996, 9007199254740996)
     # Attachment mappings accumulate on a slot, so a stub is still admitted after a merge
     # stemmed the slot that first mapped its digest; the level adapter drops the attachment.
     # Two digests of one body part ways: the second stub is refused by both adapters. A merge's
@@ -428,6 +506,64 @@ def test_fixture_receives_through_the_published_database():
     # each request's event is dispatched before the next request is served.
     assert [f["outcome"] for c in FIXTURE["cases"] if c["name"] == "attachment-compaction-order"
             for f in c["files"]] == [None, None, None, "metadata-write"]
+    # A local document is a member of the metadata batch: core's checks of the batch reach
+    # its attachments before anything is written, so the note of the file is not committed
+    # either; with a sound attachment only the local document is refused, after the batch.
+    local = {c["name"]: [v["id"] for v in c["views"][-1] if v.get("tree", "present") is not None and v.get("winner")]
+             for c in FIXTURE["cases"] if c["name"].startswith("local-attachment-")}
+    assert local == {"local-attachment-name": [], "local-attachment-null": [],
+                     "local-attachment-number": [], "local-attachment-valid": ["n"],
+                     "local-attachment-name-first": []}
+    # The generator checks the receive source against the pin before it imports it.
+    generator = (Path(__file__).parent.parent / "scripts/extract_winner_vectors.mjs").read_text()
+    assert "git('show', `${pin}:src/replication/journal/journalReceive.ts`)" in generator
+    # A failure of the generator ends the run instead of becoming a record: the bound on the
+    # draws for the lowest order throws the generator's own error, and the wrapper that records
+    # what an attempt came to rethrows it. (The suite runs without Node; the run itself is the
+    # reviewers' probe: a certain exhaustion exits 1 and writes no fixture.)
+    for fragment in ("class GeneratorError extends Error {}",
+                     "throw new GeneratorError(`The revision written ranked above",
+                     "throw new GeneratorError(`a seed file was refused (",
+                     "if (error instanceof GeneratorError) {",
+                     # A deadline without an exception of the published database is one too, and one
+                     # that arrives after it still ends the run.
+                     "if (settled.unsettled && !thrown.length) {",
+                     "pending.catch(error => {"):
+        assert fragment in generator
+    # From the preparation of a starting state to the last probe, no plain error is thrown: the
+    # wrapper would record it as an outcome.
+    operation = generator[generator.index("  async function openedOver"):generator.index("  const doc = (rev, ids, flags = {}")]
+    assert "throw Error(" not in operation and "throw new Error(" not in operation
+    # The writing device's own tree and a receiver's differ where the local merge attaches
+    # the new revision under two roots and the published chain names one, and where a double
+    # rounds the tree's rooting (pouchdb-merge rootToLeaf and stem): the writer's winner then
+    # has no slot, while the record it publishes is rooted one lower and is read. The peer
+    # publishes what the device publishes and holds what a receiver holds.
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+            if (value := entry["idb"][op].get("value")) and value["ok"]
+            and isinstance(value["replayed"][0]["conflicts"], list)
+            and value["replayed"][0]["conflicts"] != value["conflicts"]] == [
+        ("branch-shared-base-two-roots", "write"), ("branch-shared-base-two-roots", "delete"),
+        ("double-edge", "write"), ("double-edge", "delete"),
+        ("double-edge-chain", "write"), ("double-edge-chain", "delete"),
+        ("tie-inside-the-uuids", "write"), ("tie-at-the-greatest-uuid", "write")]
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+            if (value := entry["idb"][op].get("value")) and value["ok"]
+            and value["replayed"][0]["after"] != value["after"]] == [
+        ("double-limit-tombstone", "write"), ("double-edge", "write"), ("double-edge", "delete"),
+        ("double-edge-chain", "write"), ("double-edge-chain", "delete"), ("double-edge-tombstone", "write"),
+        ("tie-inside-the-uuids", "write"), ("tie-at-the-greatest-uuid", "write")]
+    # The revision named is the base's generation plus one as a double adds it; the chain the
+    # plugin reads back is rooted where pouchdb-merge rooted the tree.
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+            if (value := entry["idb"][op].get("value")) and value["ok"]
+            and value["written"] != value["generation"]] == [
+        ("double-limit-tombstone", "write"), ("double-edge", "write"), ("double-edge", "delete"),
+        ("double-edge-chain", "write"), ("double-edge-chain", "delete"), ("double-edge-tombstone", "write")]
+    assert all(entry["idb"][op]["value"]["written"] == entry["idb"][op]["value"]["generation"]
+               for entry in FIXTURE["writes"] for op in ("write", "delete")
+               if entry["idb"][op].get("value") and entry["idb"][op]["value"]["ok"]
+               and "double-" not in entry["name"])
     assert [case["files"][-1]["outcome"] for case in FIXTURE["cases"]
             if case["name"] == "attachment-two-digests"] == ["metadata-write"]
     assert [case["files"][-1]["outcome"] for case in FIXTURE["cases"]
@@ -513,17 +649,27 @@ async def tombstoned(tmp_path):
 
 # Starting states the plugin's writer and deleter read the same base over (fixture: writes).
 STATES = [entry["name"] for entry in FIXTURE["writes"]]
-# PouchDB answers a put over these with an error and writes nothing.
+# PouchDB answers a put over these with an error and writes nothing: a revision core
+# refuses, and a winner the tree names by a number no slot was stored under.
 UNWRITABLE = {"colon-revision": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
               "missing-body": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
-              "padded-tombstone": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE}
+              "padded-tombstone": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
+              "double-limit": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
+# Over these a device's published database throws inside the put and nothing is written:
+# a revision-deleted winner whose generation prints with an exponent is handed back by
+# updateDoc to parseDoc, which answers an error, and the tree is read off it
+# (pouchdb-adapter-utils lib/index.js:372-377). The peer refuses and publishes nothing.
+BROKEN_DEVICE = {"exponent-tombstone", "exponent-tombstone-chain"}
 # A device marks an object that is not a live note too, another document's tombstone
 # in a shared slot included; the peer deletes live notes only (docs/peer-limitations.md,
 # deletion policy).
 NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone"}
 # A deletion over a body that carries another path than its own document's: the plugin puts
 # that object as it is, a record its own rebuild check rejects; the peer refuses it.
-FOREIGN_DELETION = {"slot-collision-named-tombstone"}
+FOREIGN_DELETION = {"slot-collision-named-tombstone", "tie-below-every-uuid", "tie-inside-the-uuids",
+                    "tie-at-the-greatest-uuid"}
 
 
 async def seeded(entry, tmp_path):
@@ -548,6 +694,30 @@ def read_after(backend, after, doc_id="n.md"):
     return raw is not None and (raw["_id"], raw.get("_deleted") is True) == (after["id"], after["deleted"])
 
 
+def written_hash(rev):
+    return rev.split("-", 1)[1]
+
+
+def named_as_a_uuid(rev):
+    """A revision id as pouchdb-utils ``rev`` names one without an argument: a uuid with its
+    dashes removed, the version at the twelfth character and the variant at the sixteenth."""
+    return re.fullmatch(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", written_hash(rev)) is not None
+
+
+def held_as_receiver(backend, doc_id, written, replayed):
+    """The outcome, of those the oracle records for a device that receives ``written``,
+    that the peer holds, or ``None``.
+
+    The peer applies its own publication as a device receives it. Where the
+    revision written ranks with another leaf the outcome depends on its random
+    id, and the oracle records each order.
+    """
+    mine = [WRITTEN if written_hash(rev) == written_hash(written) else rev
+            for rev in conflicts_of(backend, doc_id)]
+    return next((held for held in replayed
+                 if mine == held["conflicts"] and read_after(backend, held["after"], doc_id)), None)
+
+
 @pytest.mark.parametrize("name", STATES)
 async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
     # The plugin reads the base with a raw get, which decodes the revision off
@@ -567,31 +737,58 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
             body = backend._store._body("n.md", winning_rev(tree))
             assert (body["_id"], body["_rev"]) == (device["base"]["id"], device["base"]["rev"])
         if name in UNWRITABLE:
+            assert device["value"]["ok"] is False
             with pytest.raises(StorageError) as refused:
                 await backend.write_note("n.md", "body", create=True, overwrite=True)
             assert refused.value.diagnostic.code is UNWRITABLE[name]
             assert storage.put_calls == []
             return
+        if name in BROKEN_DEVICE:
+            assert entry["idb"]["write"]["value"]["status"] == 500
+            assert entry["level"]["write"]["unsettled"] is True
+            with pytest.raises(StorageError) as refused:
+                await backend.write_note("n.md", "body", create=True, overwrite=True)
+            assert refused.value.diagnostic.code is DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVISION
+            assert storage.put_calls == []
+            return
+        device = device["value"]
         result = await backend.write_note("n.md", "body", create=True, overwrite=True)
         record = published_records(storage)[0]
         assert device["ok"]
         assert record["_id"] == device["id"] == "n.md"
-        assert record["_revisions"]["start"] == device["generation"] == int(result["rev"].split("-", 1)[0])
+        # core names the revision by the base's generation plus one (1 over a first
+        # revision at 0, a sibling of the base's from 2^53 on). The chain published is
+        # the one the plugin then reads back, which at the limit of a double starts
+        # one below the generation the revision was named by.
+        assert record["_rev"] == result["rev"]
+        assert int(result["rev"].split("-", 1)[0]) == device["written"]
+        assert record["_revisions"]["start"] == device["generation"]
         assert record["_revisions"]["ids"][1:] == device["ancestors"]
-        assert [WRITTEN if rev == result["rev"] else rev for rev in conflicts_of(backend)] == device["conflicts"]
-        assert read_after(backend, device["after"])
-        if device["after"]["deleted"] or device["conflicts"] == [WRITTEN]:
-            # The write lost: to a leaf whose slot holds another document's tombstone, which
-            # the plugin reads as deleted, or to a leaf of the note's own, which it still
-            # shows. Either way the note does not read as written, on a device as here.
-            if device["after"]["deleted"]:
-                assert await backend.read_note("n.md") is None
-            else:
-                note = await backend.read_note("n.md")
-                assert note is not None and note["rev"] != result["rev"] and note["text"] != "body"
-        else:
+        # Where the plugin's put carries the base's revision it names the new one by a uuid, so
+        # over a leaf whose id lies below every uuid the write always wins. Without a revision
+        # PouchDB hashes the device's own document; the peer's document is its own, so it draws
+        # the id, which ranks the same way.
+        if not device["ids"]["hashed"]:
+            assert named_as_a_uuid(result["rev"])
+        # The peer applies its own publication as a device receives it, so it holds
+        # what a receiver holds, not what the device that wrote holds.
+        held = held_as_receiver(backend, "n.md", result["rev"], device["replayed"])
+        assert held is not None, (conflicts_of(backend), backend._store.raw_get("n.md"))
+        if held["serves"] == "written":
             assert (await backend.read_note("n.md"))["text"] == "body"
-            assert await backend.get_meta("n.md") == result
+            # A receiver names the revision by the published chain
+            # (pouchdb-adapter-utils parseDoc), a writer by its put: one apart at the
+            # limit of a double, where the chain starts below the generation named.
+            assert await backend.get_meta("n.md") == dict(
+                result, rev=f'{record["_revisions"]["start"]}-{written_hash(result["rev"])}')
+        elif held["serves"] == "other":
+            # The write lost to a leaf the plugin still shows: one of the note's own, or
+            # the leaf it wrote over, where a double's rounding roots the tree anew.
+            note = await backend.read_note("n.md")
+            assert note is not None and note["rev"] != result["rev"] and note["text"] != "body"
+        else:
+            # A deletion, or a body another document's tombstone left in the winner's slot.
+            assert await backend.read_note("n.md") is None
         if name == "slot-collision":
             # A device builds the new document from the file alone: nothing of
             # the body the shared slot handed it is kept but the revision.
@@ -607,8 +804,8 @@ async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
     entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)
     backend, storage = await seeded(entry, tmp_path)
     try:
-        device = entry["idb"]["delete"]
-        if device["status"] == 400:
+        device = entry["idb"]["delete"].get("value")
+        if device is not None and device["status"] == 400:
             with pytest.raises(StorageError) as refused:
                 await backend.delete_note("n.md")
             assert refused.value.diagnostic.code is DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE
@@ -628,18 +825,50 @@ async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
         assert deleted is True
         record = published_records(storage)[0]
         assert record["_id"] == device["id"]
+        assert not device["ids"]["hashed"] and named_as_a_uuid(record["_rev"])
+        assert int(record["_rev"].split("-", 1)[0]) == device["written"]
         assert record["_revisions"]["start"] == device["generation"]
         assert record["_revisions"]["ids"][1:] == device["ancestors"]
         assert record["deleted"] is True and "_deleted" not in record
-        assert conflicts_of(backend, device["id"]) == device["conflicts"]
-        assert read_after(backend, device["after"], doc_id=device["id"])
+        held = held_as_receiver(backend, device["id"], record["_rev"], device["replayed"])
+        assert held is not None, (conflicts_of(backend, device["id"]), backend._store.raw_get(device["id"]))
         if device["id"] != "n.md":
             # The document asked for is untouched, and stays one no reader
             # serves; the deletion sits in the document whose body its
             # winner's slot holds.
             assert backend._store._tree("n.md") == before
+        elif held["serves"] == "other":
+            # At the limit of a double the record a receiver builds is rooted beside
+            # the leaf written over, which still wins on id: the note reads as it did.
+            note = await backend.read_note("n.md")
+            assert note is not None and note["rev"] != record["_rev"]
         else:
             assert await backend.read_note("n.md") is None
+    finally:
+        await backend.close()
+
+
+@pytest.mark.parametrize("index", [0, 1, 2, 3])
+async def test_a_base_no_raw_get_hands_is_taken_as_the_device_takes_it(tmp_path, index):
+    # No raw get hands such a revision: a tree names the winner by the print of its
+    # position, and no slot is stored under it. Handed one all the same, core names the
+    # next revision by the base's generation plus one, as a double adds it, and bulkDocs
+    # refuses a name that prints with an exponent (pouchdb-core lib/index.js:419-432,
+    # :963). The oracle gives the put the base directly.
+    entry = FIXTURE["handed"][index]
+    device = entry["idb"]
+    backend, _ = await write_backend(tmp_path)
+    try:
+        body = {"_id": "n.md", "path": "n.md", "type": "plain", "children": []}
+        base = {"_id": "n.md", "_rev": entry["rev"]}
+        if not device["ok"]:
+            with pytest.raises(StorageError, match="invalid revision"):
+                backend._next_revision(body, base)
+            return
+        result = backend._next_revision(body, base)
+        assert int(result["_rev"].split("-", 1)[0]) == device["written"]
+        assert result["_revisions"]["start"] == device["generation"]
+        assert result["_revisions"]["ids"][1:] == device["ancestors"]
     finally:
         await backend.close()
 
@@ -795,6 +1024,31 @@ def legacy_chunk_file(backend, chunk_id, data):
     chunk_file = backend._store._chunk_path(chunk_id)
     chunk_file.parent.mkdir(parents=True, exist_ok=True)
     chunk_file.write_bytes(data.encode("utf-8"))
+
+
+async def test_a_note_is_not_published_over_a_chunk_whose_body_is_missing(tmp_path):
+    # Copilot's finding on PR #7. A chunk whose tree is there and whose body is
+    # not counts as held, so the receive path would never replace it: a note
+    # referring to it could be confirmed and not read. The write is refused
+    # before anything is published, with the reason the readers give.
+    backend, storage = await write_backend(tmp_path)
+    try:
+        unsound = chunk_id_for("unsound")
+        backend._store.apply_journal("seed", {}, [{"_id": unsound, "_rev": "1-u", "type": "leaf", "data": "unsound"}])
+        tree = backend._store._tree(unsound)
+        tree[0][1][0] = 7
+        with backend._store._conn:
+            backend._store._conn.execute("UPDATE rev_trees SET tree = ? WHERE doc_id = ?",
+                                         (json.dumps(tree), _db_key(unsound)))
+        assert backend._store.winner(unsound) is None
+        storage.put_calls.clear()
+        with pytest.raises(StorageError) as refused:
+            await backend.write_note("x.md", "unsound", create=True)
+        assert refused.value.diagnostic.code is DiagnosticCode.IS_CORRUPT_A_CONTENT_CHUNK_IS_MISSING
+        assert storage.put_calls == []
+        assert await backend.read_note("x.md") is None
+    finally:
+        await backend.close()
 
 
 async def test_the_chunk_document_decides_over_a_file_of_an_earlier_release(tmp_path):

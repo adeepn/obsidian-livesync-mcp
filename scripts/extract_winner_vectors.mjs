@@ -110,6 +110,9 @@ try {
     for (const call of calls) if (!source.includes(call)) throw Error(`${name} no longer contains: ${call}`);
   }
   const receivePath = path.join(root, 'src/replication/journal/journalReceive.ts');
+  if (fs.readFileSync(receivePath, 'utf8') !== git('show', `${pin}:src/replication/journal/journalReceive.ts`)) {
+    throw Error('Modified upstream source: replication/journal/journalReceive.ts');
+  }
   const receive = await import(pathToFileURL(receivePath).href);
   // The decoder imports the plugin's whole utility module. Its source is evaluated as
   // scripts/extract_legacy_wire_cells.mjs does: the pinned bytes of the two escape functions
@@ -287,40 +290,116 @@ try {
       view: level.views[at] ?? null}}), ids};
   }
 
+  // A failure of this generator, not an outcome of the published database: it ends the run, so
+  // that no record of it can reach a fixture. An attempt's wrapper records every other error as
+  // what the attempt came to; one of these it hands on.
+  class GeneratorError extends Error {}
   // The database a file is written over: every seed file received, then the base a raw get
-  // hands the plugin, or null where that get reports the document missing.
+  // hands the plugin, or null where that get reports the document missing. A starting state
+  // the published database does not take is a failure here, never an outcome of the operation.
   async function openedOver(open, files) {
     const db = open();
     for (const file of files) {
       const outcome = await receiveFile(db, file);
-      if (outcome) throw Error(`a seed file was refused (${outcome}, ${open.name}): ${JSON.stringify(file)}`);
+      if (outcome) {
+        await db.close();
+        throw new GeneratorError(`a seed file was refused (${outcome}, ${open.name}): ${JSON.stringify(file)}`);
+      }
     }
     let base = null;
     try {
       base = await db.get('n.md');
     } catch (error) {
-      if (error.status !== 404) throw error;
+      // A raw get that fails is what the plugin's write path meets over this state.
+      if (error.status !== 404) {
+        await db.close();
+        throw error;
+      }
     }
     return {db, base};
   }
-  // What a put left: the chain of the revision it wrote and the leaves beside the winner. core put
-  // with force turns the write into an explicit revision with a random id
-  // (transformForceOptionToNewEditsOption, pouchdb-core lib/index.js:419-432); only its
-  // generation and ancestry are stable. core's bulkDocs hands an invalid revision back as the
-  // whole batch's error.
-  async function putAndRead(db, doc) {
+  // What a device holds that receives the record a put made, as a journal carries it: the same
+  // starting state, then the stored document with its chain (new_edits: false), the revision
+  // written named by `id`. It is what the writing device's own tree is, except where the tree
+  // holds the base twice (two roots: the local merge attaches the new revision under both, the
+  // published chain names one) and at the limit of a double (pouchdb-merge rootToLeaf and stem
+  // root the tree again by additions a double rounds: the writer's leaf sits where the name of
+  // no slot is, a receiver's beside the leaf it wrote over). `serves` is what a plain get then
+  // hands the plugin: the revision written, another leaf, a deletion or nothing.
+  // The least and the greatest id a revision named by a uuid can have (a uuid with its dashes
+  // removed: the version at the twelfth character, the variant at the sixteenth).
+  const LEAST_UUID = '00000000000040008000000000000000', GREATEST_UUID = 'ffffffffffff4fffbfffffffffffffff';
+  const idOf = rev => rev.slice(rev.indexOf('-') + 1);
+  // The leaves that rank with the leaf ``rev`` in the tree a device holds for ``id``: leaves
+  // of one deletion state and position, which pouchdb-merge winningRev orders by id.
+  async function rankedLeaves(db, id, rev) {
+    const tree = await storedTree(db, id);
+    if (!tree) return [];
+    const deleted = merge.isDeleted({rev_tree: tree}, rev);
+    return merge.collectLeaves(tree).filter(leaf => leaf.rev.startsWith(rev.slice(0, rev.indexOf('-') + 1))
+      && Boolean(leaf.opts.deleted) === deleted).map(leaf => leaf.rev);
+  }
+  // What a device holds that receives the record a put made, as a journal carries it: the same
+  // starting state, then the stored document with its chain (new_edits: false), the revision
+  // written named by `id`. It is what the writing device's own tree is, except where the tree
+  // holds the base twice (two roots: the local merge attaches the new revision under both, the
+  // published chain names one) and at the limit of a double (pouchdb-merge rootToLeaf and stem
+  // root the tree again by additions a double rounds: the writer's leaf sits where the name of
+  // no slot is, a receiver's beside the leaf it wrote over). `serves` is what a plain get then
+  // hands the plugin: the revision written, another leaf, a deletion or nothing. `tied` says
+  // that the revision written ranks with another leaf, so that its id decides.
+  async function replayedState(open, files, record, written, id) {
+    const {db} = await openedOver(open, files);
+    const stands = rev => idOf(rev) === id ? WRITTEN : rev;
+    try {
+      await db.bulkDocs([{...record, _rev: written.rev.slice(0, written.rev.indexOf('-') + 1) + id,
+        _revisions: {...written.chain, ids: [id, ...written.chain.ids.slice(1)]}}], {new_edits: false});
+      let conflicts;
+      try {
+        const read = await db.get(record._id, {revs: true, conflicts: true});
+        conflicts = (read._conflicts || []).map(stands);
+      } catch (error) {
+        conflicts = {error: error.reason ?? error.message};
+      }
+      let after, serves;
+      try {
+        const doc = await db.get(record._id);
+        after = {id: doc._id, deleted: doc._deleted === true};
+        serves = doc._deleted ? 'deleted' : stands(doc._rev) === WRITTEN ? 'written' : 'other';
+      } catch (error) {
+        after = {error: error.reason ?? error.message};
+        serves = 'missing';
+      }
+      const tree = await storedTree(db, record._id);
+      const leaf = merge.collectLeaves(tree || []).filter(leaf => idOf(leaf.rev) === id).map(leaf => leaf.rev)[0];
+      const tied = leaf !== undefined && (await rankedLeaves(db, record._id, leaf)).length > 1;
+      return {conflicts, after, serves, tied};
+    } finally {
+      await db.close();
+    }
+  }
+  // What a put left: the revision it named, the chain the plugin then reads (the generation and
+  // ancestry; the id is random) and the leaves beside the winner, on the device that wrote and
+  // on one that receives the record. core put with force turns the write into an explicit
+  // revision with a random id (transformForceOptionToNewEditsOption, pouchdb-core
+  // lib/index.js:419-432). core's bulkDocs hands an invalid revision back as the whole batch's
+  // error. `named` is the revision the put named; the caller keeps it out of the record.
+  async function putAndRead(open, files, db, doc) {
     let put;
     try {
       put = await db.put(doc, {force: true});
     } catch (error) {
-      return {ok: false, status: error.status, error: error.name, id: null, generation: null, ancestors: null, conflicts: null, after: null};
+      return {ok: false, status: error.status, error: error.name, id: null, written: null, generation: null,
+        ancestors: null, conflicts: null, after: null, replayed: null};
     }
     // Read the revision back by name: a plain get hides a deletion the put wrote.
     const stored = await db.get(put.id, {rev: put.rev, revs: true, conflicts: true});
     const chain = stored._revisions;
-    // The revision written has a random id; where it is a conflict, a placeholder stands for it.
-    // What the plugin then reads: the winner's slot as a raw get hands it back. A revision the
-    // write made is random, so only the identity and the deletion flag are recorded.
+    const {_conflicts, _revs_info, ...record} = stored;
+    const stands = rev => rev === put.rev ? WRITTEN : rev;
+    // What the plugin then reads on the device that wrote: the winner's slot as a raw get hands
+    // it back. A revision the write made is random, so only the identity and the deletion flag
+    // are recorded.
     let after;
     try {
       const doc = await db.get(put.id);
@@ -328,41 +407,118 @@ try {
     } catch (error) {
       after = {error: error.reason ?? error.message};
     }
-    return {ok: true, status: null, error: null, id: put.id, generation: chain.start, ancestors: chain.ids.slice(1),
-      conflicts: (stored._conflicts || []).map(rev => rev === put.rev ? WRITTEN : rev), after};
+    // Where the revision written ranks with another leaf by its id, a receiver's outcome is
+    // recorded for each order it can take: the least and the greatest uuid stand for them.
+    const written = {rev: put.rev, chain};
+    const outcomes = [await replayedState(open, files, record, written, idOf(put.rev))];
+    if (outcomes[0].tied) {
+      for (const id of [LEAST_UUID, GREATEST_UUID]) {
+        outcomes.push(await replayedState(open, files, record, written, id));
+      }
+    }
+    const held = ({conflicts, after, serves}) => ({conflicts, after, serves});
+    const replayed = [...new Set(outcomes.map(outcome => canonical(held(outcome))))].sort()
+      .map(text => JSON.parse(text));
+    return {ok: true, status: null, error: null, id: put.id,
+      // The generation the put named the revision by: the base's as parseInt reads it, plus one.
+      written: parseInt(put.rev, 10),
+      generation: chain.start, ancestors: chain.ids.slice(1),
+      conflicts: (stored._conflicts || []).map(stands), after, replayed, named: put.rev};
   }
   const identified = base => base ? {id: base._id, rev: base._rev} : null;
   const WRITTEN = '<the revision written>';
-  // The plugin's own write path over each starting state (saving.ts:391-404,
-  // createStorageRevision → putDBEntry mode "latest", EntryManagerImpls.ts:287-299): a raw get
-  // supplies _rev unless the document is missing or revision-deleted; then put(newDoc, {force: true}).
-  async function nativeWrite(open, files) {
-    const {db, base} = await openedOver(open, files);
-    try {
-      const newDoc = {_id: 'n.md', path: 'n.md', type: 'plain', children: [], ctime: 1, mtime: 2, size: 1, eden: {}};
-      if (base) newDoc._rev = base._rev;
-      return {...await putAndRead(db, newDoc), base: identified(base)};
-    } finally {
-      await db.close();
+  const MISSING = {ok: false, status: null, error: 'missing', id: null, written: null, generation: null,
+    ancestors: null, conflicts: null, after: null, replayed: null};
+  // What the plugin hands the put over the base a raw get returned. Its write (saving.ts:391-404,
+  // createStorageRevision → putDBEntry mode "latest", EntryManagerImpls.ts:287-299): a new
+  // document, with _rev only where the get supplied one. Its deletion (deleteDBEntryByPath,
+  // EntryManagerImpls.ts:728-790): the object itself, marked, so it is written into the
+  // document it names.
+  const pluginDoc = (kind, base) => {
+    if (kind === 'write') {
+      return {_id: 'n.md', path: 'n.md', type: 'plain', children: [], ctime: 1, mtime: 2, size: 1, eden: {},
+        ...(base ? {_rev: base._rev} : {})};
     }
-  }
-  // The plugin's own delete path (deleteDBEntryByPath, EntryManagerImpls.ts:728-790): the object
-  // a raw get returns is marked and put back itself, so it is written into the document it names.
-  async function nativeDelete(open, files) {
-    const {db, base} = await openedOver(open, files);
-    try {
-      if (!base || base.type === 'leaf') {
-        return {base: identified(base), ok: false, status: null, error: 'missing', id: null, generation: null,
-          ancestors: null, conflicts: null, after: null};
+    if (!base || base.type === 'leaf') {
+      return null;
+    }
+    if (!base.type || base.type === 'notes') base._deleted = true;
+    else { base.deleted = true; base.mtime = 1; }
+    return base;
+  };
+  // The plugin's write, then its deletion, over a starting state. Where the revision written
+  // ranks with another leaf by its id, what the writing database holds depends on the uuid the
+  // put drew; the one recorded is the lowest order a uuid can take, below every leaf a uuid can
+  // rank below, so that the same outcome is recorded every time: a draw above it is drawn again.
+  async function nativeOperation(open, files, kind, seen) {
+    let result, hashed;
+    for (let attempt = 0; ; attempt++) {
+      const {db, base} = await openedOver(open, files);
+      seen.base = identified(base);
+      try {
+        const doc = pluginDoc(kind, base);
+        if (doc === null) {
+          return {...MISSING};
+        }
+        // The document PouchDB hashes where the put carries no revision: the new one, or that
+        // one carrying the name of a revision-deleted winner, which updateDoc sets before it
+        // hands the document back to parseDoc (pouchdb-adapter-utils lib/index.js:372-377).
+        // Taken before the put, which writes its tree and revision into the document.
+        const tree = await storedTree(db, 'n.md');
+        const winner = tree ? merge.winningRev({rev_tree: tree}) : null;
+        hashed = base ? null : !tree ? doc : merge.isDeleted({rev_tree: tree}, winner) ? {...doc, _rev: winner} : doc;
+        const outcome = await putAndRead(open, files, db, doc);
+        if (!outcome.ok) {
+          result = outcome;
+          break;
+        }
+        const named = idOf(outcome.named);
+        // The lowest leaf a uuid can rank below; below it is the lowest order there is.
+        const above = (await rankedLeaves(db, 'n.md', outcome.named)).map(idOf)
+          .filter(other => other !== named && other > LEAST_UUID).sort()[0];
+        if (above === undefined || named < above) {
+          const {named: drawn, ...recorded} = outcome;
+          result = recorded;
+          break;
+        }
+        if (attempt === 63) {
+          throw new GeneratorError(`The revision written ranked above ${above} in 64 draws: the lowest order is too rare to record`);
+        }
+      } finally {
+        await db.close();
       }
-      if (!base.type || base.type === 'notes') base._deleted = true;
-      else { base.deleted = true; base.mtime = 1; }
-      return {...await putAndRead(db, base), base: identified(base)};
-    } finally {
-      await db.close();
     }
+    if (result.ok) result.ids = await namedIds(open, files, kind, hashed);
+    return result;
   }
-
+  // How the revision is named, over three more fresh puts. A put that carries a revision names
+  // the new one by a uuid (pouchdb-utils rev with no argument: the version at the twelfth
+  // character, the variant at the sixteenth), a different one each time. A put that carries
+  // none has PouchDB hash the document (deterministic_revs, LiveSyncLocalDB.ts:296), so the
+  // same document is named the same each time: `hashed` holds that every id is that hash, taken
+  // here by the published parseDoc of the document handed, twice where updateDoc re-parses.
+  async function namedIds(open, files, kind, hashed) {
+    let expected = null;
+    if (hashed !== null) {
+      const au = await import(pathToFileURL(lib('pouchdb-adapter-utils')).href);
+      const first = au.parseDoc(JSON.parse(JSON.stringify(hashed)), true, {deterministic_revs: true});
+      expected = (hashed._rev ? (first.data._rev = hashed._rev, first.data._id = first.metadata.id,
+        au.parseDoc(first.data, true).metadata.rev) : first.metadata.rev);
+      expected = expected.slice(expected.indexOf('-') + 1);
+    }
+    const ids = [];
+    for (let round = 0; round < 3; round++) {
+      const {db, base} = await openedOver(open, files);
+      try {
+        const rev = (await db.put(pluginDoc(kind, base), {force: true})).rev;
+        ids.push(rev.slice(rev.indexOf('-') + 1));
+      } finally {
+        await db.close();
+      }
+    }
+    return {distinct: new Set(ids).size, uuid4: ids.every(id => /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/.test(id)),
+      hashed: ids.every(id => id === expected)};
+  }
   const doc = (rev, ids, flags = {}, start = Number(rev.split('-')[0])) => ({_id: 'n', _rev: rev, type: 'plain',
     path: 'n.md', children: [], ...flags, ...(ids === null ? {} : {_revisions: {start, ids}})});
   const a = doc('1-a', ['a']), b = doc('2-b', ['b', 'a']), c = doc('2-c', ['c', 'a']), d = doc('3-d', ['d', 'c', 'a'], {_deleted: true});
@@ -786,6 +942,24 @@ try {
               1: {data: 'eA==', content_type: 'text/plain'}}}, doc('1-z', ['z'])],
           [stub('stubx', 'x')], [stub('stuby', 'y')], [stub('stubz', 'z')]]]];
       })(),
+      // A local document is a member of the metadata batch: core's checks of a batch, the
+      // attachment names and bodies included, run over it before anything is written, and only
+      // then does _putLocal refuse it for arriving with a revision. Copilot's witness on PR #7.
+      ...(() => {
+        const local = attachments => ({_id: '_local/x', _rev: '0-1', _attachments: attachments});
+        const data = {data: 'eA==', content_type: 'text/plain'};
+        return [
+          ['local-attachment-name', [[doc('1-a', ['a']), local({_bad: data})]]],
+          ['local-attachment-null', [[doc('1-a', ['a']), local({x: null})]]],
+          ['local-attachment-number', [[doc('1-a', ['a']), local({x: 5})]]],
+          ['local-attachment-valid', [[doc('1-a', ['a']), local({x: data})]]],
+          ['local-attachment-name-first', [[local({_bad: data}), doc('1-a', ['a'])]]],
+        ];
+      })(),
+      // A chain that repeats a hash: the read picks a path by hash, a forced put goes by the
+      // base's own generation. Copilot's witness on PR #7.
+      ['chain-repeated-hash', [[doc('2-a', ['a', 'a'])]]],
+      ['chain-repeated-ancestor', [[doc('3-b', ['b', 'a', 'a'])]]],
       // A merge stems the root away from a long path while a shorter path keeps it: the adapter
       // compacts only what no path keeps. The short branch first, then the long chain; and the
       // long chain first, after which the root returns without a body.
@@ -994,6 +1168,23 @@ try {
     'slot-collision-groups': [[doc('1-a', ['a'], {_id: 'n.md', path: 'n.md'}),
       {...A, _id: 'n.md', path: 'n.md', _rev: '1-q', _deleted: true},
       {...B, _id: 'n.md::1-x', path: 'n.md::1-x'}]],
+    'repeated-hash-chain': [[{...doc('2-a', ['a', 'a']), _id: 'n.md', path: 'n.md'}]],
+    'repeated-hash-ancestors': [[{...doc('3-b', ['b', 'a', 'a']), _id: 'n.md', path: 'n.md'}]],
+    // A base that several branches hold: the adapter's merge of the forced put picks the
+    // branch, a lookup of the base's path would pick another. One root, then two roots.
+    // The eleventh-round parity review's witnesses.
+    'branch-shared-base': [[{_id: 'n.md', _rev: '3-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 3, ids: ['x', 'a', 'r']}},
+      {_id: 'n.md', _rev: '4-z', type: 'plain', path: 'n.md', children: [], _deleted: true,
+       _revisions: {start: 4, ids: ['z', 'x', 'b', 'r']}}]],
+    'branch-shared-base-two-roots': [[{_id: 'n.md', _rev: '3-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 3, ids: ['x', 'a', 'r']}},
+      {_id: 'n.md', _rev: '4-z', type: 'plain', path: 'n.md', children: [], _deleted: true,
+       _revisions: {start: 4, ids: ['z', 'x', 'b', 's']}}]],
+    'branch-shared-base-live': [[{_id: 'n.md', _rev: '3-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 3, ids: ['x', 'a', 'r']}},
+      {_id: 'n.md', _rev: '4-z', type: 'plain', path: 'n.md', children: [],
+       _revisions: {start: 4, ids: ['z', 'x', 'b', 'r']}}]],
     // The body in the shared slot spells a longer chain: the put names its revision's hash for
     // the only ancestor, and the tree of the document written does not know the rest.
     'slot-collision-deep': [[{...A, _id: 'n.md', path: 'n.md', _revisions: {start: 1, ids: ['x::2-y']}},
@@ -1027,6 +1218,56 @@ try {
       _revisions: {start: 2, ids: ['x']}}]],
     'high-root-tombstone': [[{_id: 'n.md', _rev: '2-d', type: 'plain', path: 'n.md', children: [],
       _deleted: true, _revisions: {start: 2, ids: ['d']}}]],
+    // A first revision a device stores at generation 0. A put with force adds one to the
+    // base's generation as parseInt reads it (pouchdb-core lib/index.js:419-432): the
+    // revision written is 1-..., and a deletion there does not win over the live first
+    // revision, which a device still serves.
+    'zero-root': [[{_id: 'n.md', _rev: '0-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 0, ids: ['x']}}]],
+    'zero-root-tombstone': [[{_id: 'n.md', _rev: '0-d', type: 'plain', path: 'n.md', children: [],
+      _deleted: true, _revisions: {start: 0, ids: ['d']}}]],
+    'zero-deep': [[{_id: 'n.md', _rev: '0-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 0, ids: ['x', 'y', 'z']}}]],
+    // At 2^53 a double holds no next integer: the revision written is a sibling of the base's
+    // generation, and which of the two wins is decided as any siblings' is.
+    'double-limit': [[{_id: 'n.md', _rev: '9007199254740992-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: '9007199254740992', ids: ['x']}}]],
+    'double-limit-chain': [[{_id: 'n.md', _rev: '9007199254740992-x', type: 'plain', path: 'n.md',
+      children: [], _revisions: {start: '9007199254740992', ids: ['x', 'a', 'b']}}]],
+    'double-limit-tombstone': [[{_id: 'n.md', _rev: '9007199254740992-d', type: 'plain', path: 'n.md',
+      children: [], _deleted: true, _revisions: {start: '9007199254740992', ids: ['d']}}]],
+    // From 1e21 on a double prints with an exponent, so the tree names the winner by a name
+    // no slot holds. A live one is a conflict for a put without a revision; a revision-deleted
+    // one has the write attached below it, as any deleted winner the tree names does.
+    'exponent-generation': [[{_id: 'n.md', _rev: '2-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: '1000000000000000000000', ids: ['x']}}]],
+    'exponent-tombstone': [[{_id: 'n.md', _rev: '2-d', type: 'plain', path: 'n.md', children: [],
+      _deleted: true, _revisions: {start: '1000000000000000000000', ids: ['d']}}]],
+    'exponent-tombstone-chain': [[{_id: 'n.md', _rev: '2-d', type: 'plain', path: 'n.md', children: [],
+      _deleted: true, _revisions: {start: '1000000000000000000000', ids: ['d', 'c']}}]],
+    // The last generation a double holds the next of. The put names the next one and reads
+    // the chain back from a tree pouchdb-merge has rooted one lower: on the device that wrote
+    // the winner has no slot, while the record it publishes sits one lower and is read.
+    'double-edge': [[{_id: 'n.md', _rev: '9007199254740991-x', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: '9007199254740991', ids: ['x']}}]],
+    'double-edge-chain': [[{_id: 'n.md', _rev: '9007199254740991-x', type: 'plain', path: 'n.md',
+      children: [], _revisions: {start: '9007199254740991', ids: ['x', 'a']}}]],
+    'double-edge-tombstone': [[{_id: 'n.md', _rev: '9007199254740991-d', type: 'plain', path: 'n.md',
+      children: [], _deleted: true, _revisions: {start: '9007199254740991', ids: ['d']}}]],
+    // A leaf whose id spells a slot of its own: the raw get decodes the revision off that slot's
+    // key, cut at its last colon, and hands the writer 4-b, so the forced put ties with the leaf
+    // at its generation. The id of a forced put is a uuid, and every uuid ranks above this leaf,
+    // so on a device the write always wins; a value drawn from all of the hex strings could lose.
+    'tie-below-every-uuid': [[{_id: 'n.md', _rev: '5-q', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 5, ids: ['00000000000030000000000000000000:4-b']}}]],
+    // The same with a leaf whose id lies among the uuids: which of the two wins is decided by
+    // the uuid drawn, so the oracle records both orders.
+    'tie-inside-the-uuids': [[{_id: 'n.md', _rev: '5-q', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 5, ids: ['8000000000004000800000000000000:4-b']}}]],
+    // The same with a leaf whose id lies above a uuid with its variant one character early and
+    // below the greatest uuid there is: only the greatest uuid ranks above it.
+    'tie-at-the-greatest-uuid': [[{_id: 'n.md', _rev: '5-q', type: 'plain', path: 'n.md', children: [],
+      _revisions: {start: 5, ids: ['ffffffffffff4ffc8000000000000000:4-b']}}]],
   };
   // The platform atob, as the browser build of PouchDB uses it for attachment data.
   const BASE64 = ['', 'aGVsbG8=', 'aGVsbG8', 'aGVs bG8=', 'aGVs\nbG8=', 'aGVsbG8===', 'a=bc', 'a', 'ab', 'abc', 'abcd', '=', '==',
@@ -1091,11 +1332,54 @@ try {
   const numbers = NUMBER_STRINGS.map(text => ({text, number: spelling(Number(text)), parseInt: spelling(parseInt(text, 10))}));
 
   // An exception the published code throws from a callback is uncaught, as it would be on a
-  // device; name the case it happened in.
-  let current = null;
-  process.on('uncaughtExceptionMonitor', (error, origin) => {
-    console.error(`The published database threw an uncaught exception in case ${JSON.stringify(current)} (${origin}): ${error && error.stack}`);
+  // device; name the case it happened in. A file never raises one. A write can: over a
+  // revision-deleted winner whose generation prints with an exponent, pouchdb-adapter-utils
+  // updateDoc hands that revision back to parseDoc, which answers an error, and reads the tree
+  // off it (lib/index.js:372-377). The transaction aborts; what the adapter then answers is
+  // recorded with the state instead of ending the run. Outside an attempt — a failure of this
+  // generator among them — an uncaught exception is the end of the run.
+  let current = null, uncaught = null;
+  process.on('uncaughtException', error => {
+    console.error(`An exception went uncaught in case ${JSON.stringify(current)}: ${error && error.stack}`);
+    if (!uncaught) process.exit(1);
+    uncaught.push(String(error && error.message));
   });
+
+  // One operation over a starting state, with what the published database threw meanwhile and
+  // whether the call answered at all; a call that does not is left pending. A call that has not
+  // answered when the deadline passes and that the published database threw nothing for is a
+  // failure here: the one state where no answer is an outcome comes with an uncaught exception
+  // (updateDoc over a revision-deleted winner whose generation prints with an exponent). A
+  // failure of this generator that arrives after the deadline still ends the run: the race has
+  // handled the promise by then, and nothing else would see it.
+  async function attempted(run) {
+    const seen = {}, thrown = [];
+    let timer;
+    try {
+      uncaught = thrown;
+      const pending = run(seen).then(value => ({value}), error => {
+        if (error instanceof GeneratorError) {
+          throw error;
+        }
+        return {rejected: String(error && error.message)};
+      });
+      pending.catch(error => {
+        if (error instanceof GeneratorError) {
+          console.error(`A failure of this generator went uncaught in case ${JSON.stringify(current)}: ${error && error.stack}`);
+          process.exit(1);
+        }
+      });
+      const settled = await Promise.race([pending,
+        new Promise(resolve => { timer = setTimeout(() => resolve({unsettled: true}), 2000); })]);
+      if (settled.unsettled && !thrown.length) {
+        throw new GeneratorError(`in case ${JSON.stringify(current)} the call did not answer within the deadline and the published database threw nothing`);
+      }
+      return {base: seen.base === undefined ? null : seen.base, ...settled, ...(thrown.length ? {uncaught: thrown} : {})};
+    } finally {
+      clearTimeout(timer);
+      uncaught = null;
+    }
+  }
 
   async function build() {
     const cases = [];
@@ -1112,9 +1396,33 @@ try {
       current = 'write:' + name;
       const both = {};
       for (const [adapter, open] of [['idb', openIdb], ['level', openLevel]]) {
-        both[adapter] = {write: await nativeWrite(open, files), delete: await nativeDelete(open, files)};
+        both[adapter] = {write: await attempted(seen => nativeOperation(open, files, 'write', seen)),
+          delete: await attempted(seen => nativeOperation(open, files, 'delete', seen))};
       }
       writes.push({name, files, idb: both.idb, level: both.level});
+    }
+    // Bases no raw get hands (a tree names the winner by the print of its position, and no slot
+    // is stored under a print with an exponent or beyond a double's integers), so the put is
+    // handed them directly. Core refuses a revision whose generation prints with an exponent
+    // (lib/index.js:963); from 2^53 on a double rounds the next generation: the base's own at
+    // 2^53 and at 2^53 + 1, 2^53 + 4 at 2^53 + 2.
+    const handed = [];
+    for (const rev of ['1000000000000000000000-x', '1' + '0'.repeat(400) + '-x', '9007199254740992-x',
+      '9007199254740994-x']) {
+      current = 'handed:' + rev.length;
+      const both = {};
+      for (const [adapter, open] of [['idb', openIdb], ['level', openLevel]]) {
+        both[adapter] = await attempted(async () => {
+          const db = open();
+          try {
+            return await putAndRead(open, [], db, {_id: 'n.md', _rev: rev, path: 'n.md', type: 'plain', children: []});
+          } finally {
+            await db.close();
+          }
+        });
+      }
+      for (const attempt of Object.values(both)) if (attempt.value) delete attempt.value.named;
+      handed.push({rev, idb: both.idb.value, level: both.level.value});
     }
     return {generator: 'scripts/extract_winner_vectors.mjs', commonlib: pin, seed,
       plugin_source: [
@@ -1123,7 +1431,7 @@ try {
       ],
       adapters: Object.fromEntries(Object.keys(adapters).map(name => [name, {version: needed['node_modules/' + name].version,
         lib_sha256: digest(lib(name))}])),
-      dependencies, indexeddb, base64, whitespace: WHITESPACE, numbers, cases, writes};
+      dependencies, indexeddb, base64, whitespace: WHITESPACE, numbers, cases, writes, handed};
   }
   const first = await build();
   if (JSON.stringify(await build()) !== JSON.stringify(first)) throw Error('The oracle is not deterministic');
@@ -1146,7 +1454,7 @@ try {
   }
   const agree = (entry, key) => JSON.stringify(entry.idb[key]) === JSON.stringify(entry.level[key]);
   console.log(JSON.stringify({...tally, base64_vectors: first.base64.length, whitespace: first.whitespace.length,
-    number_strings: first.numbers.length, writes: first.writes.length,
+    number_strings: first.numbers.length, writes: first.writes.length, handed: first.handed.length,
     writes_level_agrees: first.writes.every(entry => agree(entry, 'write')),
     deletes_level_agrees: first.writes.every(entry => agree(entry, 'delete')), packages: dependencies.length}));
 } finally {

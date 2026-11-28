@@ -377,6 +377,19 @@ def forced_ancestor(rev: str) -> tuple[float, str]:
     return _json_number(_parse_int(parts[0])), parts[1]
 
 
+def forced_revision(rev: str, new_hash: str) -> tuple[object, str]:
+    """The revision a ``put`` with ``force`` names over ``rev``: the base's
+    generation plus one and the new hash under it
+    (pouchdb-core ``transformForceOptionToNewEditsOption``). Both are
+    doubles' work, so a first revision at 0 is followed by 1, and from 2^53 on,
+    where a double holds no next integer, by a sibling of the base's: its own
+    at 2^53 and at 2^53 + 1, 2^53 + 4 at 2^53 + 2. Returns the generation as
+    a device prints it and the revision.
+    """
+    following = float(forced_ancestor(rev)[0]) + 1.0
+    return _json_number(following), _concat(js_number_string(following), "-", new_hash)
+
+
 def _parse_revision_info(rev) -> tuple[float, object]:
     """pouchdb-adapter-utils ``parseRevisionInfo``."""
     if not isinstance(rev, str) or re.match(r"[0-9]+-", rev) is None:
@@ -938,6 +951,41 @@ def revision_chain(tree: list, rev: str) -> dict:
     return {"start": _json_number(path[0] + len(kept) - 1), "ids": [node[0] for node in kept]}
 
 
+def _copy_tree(tree: list) -> list:
+    """A copy of a tree; the merge writes into the branches it merges."""
+    roots = [[root[0], [root[1][0], dict(root[1][1]), []]] for root in tree]
+    stack = [(root[1], copy[1]) for root, copy in zip(tree, roots)]
+    while stack:
+        source, target = stack.pop()
+        for child in source[2]:
+            cloned = [child[0], dict(child[1]), []]
+            target[2].append(cloned)
+            stack.append((child, cloned))
+    return roots
+
+
+def forced_merge(tree: list, rev: str, new_hash: str, depth: int = REVS_LIMIT) -> dict:
+    """The ``_revisions`` a device stores for the revision a ``put`` with
+    ``force`` writes over ``rev`` of a document whose tree is ``tree``.
+
+    core names the base's hash for the new revision's only ancestor
+    (``transformForceOptionToNewEditsOption``); the adapter merges that
+    two-node path into the document's tree (pouchdb-merge ``merge``, stemmed
+    to ``depth``), and the chain is the new revision's path in the merged
+    tree (``revision_chain``). Where several branches hold the base's hash at
+    its generation, the merge decides the branch, as it does on a device; a
+    lookup of the base's path would not. The chain is the one the plugin reads
+    back (core ``get`` with ``revs``), which at the limit of a double starts
+    one below the generation the revision was named by. ``tree`` is left as
+    it was.
+    """
+    generation, written = forced_revision(rev, new_hash)
+    path = _tree_from_revisions(
+        {"start": generation, "ids": [new_hash, forced_ancestor(rev)[1]]}, {"status": "available"})[0]
+    merged, _, _ = merge(_copy_tree(tree), path, depth)
+    return revision_chain(merged, written)
+
+
 # -- Receiving one journal file ------------------------------------------------------
 
 
@@ -1345,11 +1393,15 @@ def _plan_metadata(records: list, plan: FilePlan, tree_of, limit: int, has_attac
     for record in save:
         if not valid_rev(record["_rev"]):
             raise RecordRefused("invalid-rev")
+    # core's bulkDocs checks every record of the batch before anything is
+    # written, its attachment names and bodies included; a local document is a
+    # member of the batch (lib/index.js:940-1010).
+    prepared = [_prepared(record) for record in save]
     # _putLocal: a local document cannot arrive with a revision, so the record
     # is refused after the batch; the other records of the batch are still written.
     local = [record for record in save if is_local_id(record["_id"])]
     save = [record for record in save if not is_local_id(record["_id"])]
-    infos = [parse_record(_prepared(record), new_edits=False) for record in save]
+    infos = [parse_record(clean, new_edits=False) for clean in prepared if not is_local_id(clean["_id"])]
     for info in infos:
         _admit_attachments(info, has_attachment)
 

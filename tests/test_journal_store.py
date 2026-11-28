@@ -28,6 +28,7 @@ import pytest
 import journal_store
 from journal_codec import parse_journal
 from journal_store import JournalStore, _KEY_ESCAPED, _db_key, _db_unkey
+from revision_tree import forced_merge, forced_revision
 from livesync_format import clone_metadata
 from replay_limits import ReplayBudgetExceeded
 from livesync_format import PATH_IDENTITY_LEGACY, PATH_IDENTITY_NFC
@@ -808,6 +809,46 @@ class TestDeviceQuirks:
         # Neither names its revision by string: a device's get fails on both.
         with pytest.raises(ValueError, match="does not name"):
             store.winner("n.md")
+
+
+class TestForcedPut:
+    """The chain a write publishes is read from the tree the adapter's merge produces."""
+
+    def test_the_merge_leaves_the_document_as_it_was(self, store):
+        # Where two branches hold the base, the merge picks one; it runs on a
+        # copy, and the store's tree is read, not changed (the eleventh-round
+        # parity review's witness).
+        store.apply_journal(JOURNAL_1, {}, [
+            {"_id": "n.md", "_rev": "3-x", "type": "plain", "path": "n.md", "children": [],
+             "_revisions": {"start": 3, "ids": ["x", "a", "r"]}},
+            {"_id": "n.md", "_rev": "4-z", "type": "plain", "path": "n.md", "children": [], "_deleted": True,
+             "_revisions": {"start": 4, "ids": ["z", "x", "b", "r"]}}])
+        before = json.dumps(store._tree("n.md"), sort_keys=True)
+        assert store.revision_after_put("n.md", "3-x", "new") == {"start": 4, "ids": ["new", "x", "b", "r"]}
+        assert json.dumps(store._tree("n.md"), sort_keys=True) == before
+        tree = store._tree("n.md")
+        assert forced_merge(tree, "3-x", "new") == {"start": 4, "ids": ["new", "x", "b", "r"]}
+        assert json.dumps(tree, sort_keys=True) == before
+        # A base no branch holds leaves the merge a root above the hash it spells;
+        # a document unknown to the store starts a tree.
+        assert store.revision_after_put("n.md", "2-t", "new") == {"start": 3, "ids": ["new", "t"]}
+        assert store.revision_after_put("fresh.md", "1-f", "new") == {"start": 2, "ids": ["new", "f"]}
+
+    def test_the_generation_named_is_added_as_a_double_adds(self, store):
+        # core names the revision by the base's generation plus one: over a first revision
+        # at 0 that is 1, and from 2^53 on a double rounds it: the base's own at 2^53
+        # and at 2^53 + 1, 2^53 + 4 at 2^53 + 2. The chain the plugin reads is rooted where
+        # pouchdb-merge rooted the tree.
+        assert forced_revision("0-x", "new") == (1, "1-new")
+        assert forced_revision("9007199254740991-x", "new") == (9007199254740992, "9007199254740992-new")
+        assert forced_revision("9007199254740992-x", "new") == (9007199254740992, "9007199254740992-new")
+        assert forced_revision("9007199254740993-x", "new") == (9007199254740992, "9007199254740992-new")
+        assert forced_revision("9007199254740994-x", "new") == (9007199254740996, "9007199254740996-new")
+        store.apply_journal(JOURNAL_1, {}, [
+            {"_id": "n.md", "_rev": "9007199254740992-x", "type": "plain", "path": "n.md", "children": [],
+             "_revisions": {"start": "9007199254740992", "ids": ["x"]}}])
+        assert store.revision_after_put("n.md", "9007199254740992-x", "new") == {
+            "start": 9007199254740991, "ids": ["new", "x"]}
 
 
 class TestBatchOrder:

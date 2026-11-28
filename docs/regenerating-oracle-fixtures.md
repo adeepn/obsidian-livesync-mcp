@@ -238,7 +238,7 @@ script unless stated otherwise. No command in this table uses real storage.
 | `node scripts/probe_ingested_blob_size.mjs "$PARITY_COMMON" "$PARITY_WHEELS" "$PARITY_WHEELS_TGZ" "$PARITY_ORACLE/ingested_blob_size_upstream.json"` | `ingested_blob_size_upstream.json`; native ingestion/reflection with in-memory host seams | `test_ingested_blob_size.py`, `test_settings_matrix.py` |
 | `node scripts/probe_journal_checkpoints.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/journal-checkpoints.json"` | Scratch-only probe, no committed fixture; source hashes, native checkpoint assertions | Built-in assertions; `test_storage_journal.py` covers peer lifecycle |
 | `node scripts/probe_size_admission.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/size-admission.json"` | Scratch-only probe, no committed fixture; native rename/Blob-size assertions | Built-in assertions; `test_size_policy.py` covers peer admission |
-| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 611 cases received as 1197 journal files (403 named, 208 random), the device's view after every file, the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's write and delete paths over twenty states and 34 `atob` inputs | `test_journal_winner.py` |
+| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 618 cases received as 1204 journal files (410 named, 208 random), the device's view after every file, the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's write and delete paths over forty states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
 
 Coercion fixtures have distinct embedded recipe modes. Set only the named mode(s)
 for each invocation; do not inherit other `*_EDGES` variables:
@@ -369,7 +369,8 @@ published database:
   `scripts/extract_legacy_wire_cells.mjs` does; the SHA256 of both files is in
   the fixture.
 - The plugin's selection functions (`C:src/replication/journal/journalReceive.ts`)
-  are imported from the pinned checkout unchanged.
+  are imported from the pinned checkout unchanged; their bytes are compared
+  with the pinned commit before the import, as the decoder's are below.
 - **IDB, the reference.** The published `pouchdb-adapter-idb` 9.0.0 runs
   unmodified on `fake-indexeddb` 6.2.8, an implementation of the IndexedDB
   specification, under pouchdb-core's own wrappers (`bulkDocs`, `revsDiff`,
@@ -415,7 +416,7 @@ published database:
   state that leads there.
 
 The corpus is seeded and deterministic (the generator builds it twice and
-compares the bytes): 611 cases as 1197 files — 403 named cases for every
+compares the bytes): 618 cases as 1204 files — 410 named cases for every
 refusal and corner, the hostile trees of three review rounds, all 24 orders of
 a branched tree as separate files and as one batch, histories around the
 revision limit, full-JSON and compact chunk documents (a held chunk, two
@@ -446,13 +447,39 @@ engine-dependent tree or record, which the peer refuses (see
 under Node's engine (each code point `Number` trims, alone and around a number;
 numeric spellings; digit strings of 300 to 5,000 digits; random strings over
 the characters that can matter) and the result of the plugin's own write and
-delete paths over twenty starting states (a raw `get` supplies `_rev`, then
+delete paths over forty starting states (a raw `get` supplies `_rev`, then
 `put(newDoc, {force: true})`; a deletion puts the object that `get` returned;
 core turns a forced put into an explicit revision with a random id, so the
-base `get` returned, the generation and ancestry of the revision written, the
-document it was written into, the conflicts it left — the revision written standing
-behind a placeholder where it is one of them — and what a raw `get` of that
-document returns afterwards are recorded) and 34 inputs of the platform `atob`.
+base `get` returned, the generation the put named and the chain the plugin then
+reads back, the document it was written into, the conflicts it left — the
+revision written standing behind a placeholder wherever its id is named — and
+what a raw `get` of that document returns afterwards are recorded, each under
+`idb` and `level` as `{base, value}`; where the published database throws inside
+the put, an uncaught exception is recorded with the call that never answered
+instead of ending the run, as `{base, unsettled, uncaught}`). `ids` says how
+the revision is named, over three more fresh puts: over a base the put carries
+the base's revision and names the new one by a uuid (pouchdb-utils `rev` with no
+argument: another id each time, each spelled with its version and variant);
+without one PouchDB hashes the document handed (`deterministic_revs`), so the
+same document is named the same each time, and `hashed` holds that the id is
+that hash as the published `parseDoc` takes it — twice where `updateDoc` sets a
+revision-deleted winner's name on the document and hands it back. `replayed`
+holds what a device holds that receives the published record — its conflicts,
+its raw `get` and which leaf the plugin then reads — for each order the revision
+written can take where it ranks with another leaf by its id: the least and the
+greatest uuid stand for those orders, both where the other leaf's id lies among
+the uuids (`tie-inside-the-uuids`, and `tie-at-the-greatest-uuid`, above a uuid
+with its variant one character early), one where every uuid ranks above it
+(`tie-below-every-uuid`); two such leaves, or an id a uuid can equal, would take
+more than these two to exhaust. What the writing database holds is recorded for
+the lowest order there is, a draw above it being drawn again, so that the same
+is recorded every time. It differs from the writing device's
+own database where two roots hold the base and at the limit of a double, where
+the chain starts one below the generation the put named. Four bases no raw `get`
+hands are given to the put directly (`handed`): two whose next generation prints
+with an exponent, which core refuses, and 2^53 and 2^53 + 2, whose next
+generations a double rounds to 2^53 and 2^53 + 4. And 34 inputs of the platform
+`atob`.
 
 The fixture records the 64 archives with lock path, URL, integrity and SHA256,
 and the `lib/index.js` SHA256 of the three adapters. Validation:

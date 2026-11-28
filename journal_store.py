@@ -69,6 +69,8 @@ from revision_tree import (
     plan_file,
     _DATA_WORDS,
     _RESERVED_WORDS,
+    REVS_LIMIT,
+    forced_merge,
     revision_chain,
     valid_rev,
     winning_rev,
@@ -972,6 +974,13 @@ class JournalStore:
         if tree is None:
             raise ValueError("revision is not in the tree")
         return revision_chain(tree, rev)
+
+    def revision_after_put(self, doc_id: str, rev: str, new_hash: str) -> dict:
+        """The ``_revisions`` a device stores for the revision a ``put`` with
+        ``force`` writes over ``rev`` of ``doc_id``; see
+        :func:`revision_tree.forced_merge`. The tree is read, not changed."""
+        tree = self._tree(doc_id)
+        return forced_merge(tree if tree is not None else [], rev, new_hash, REVS_LIMIT)
 
     def _leaf(self, doc_id: str, rev: str, deleted: bool) -> dict:
         body = self._body(doc_id, rev) or {"_id": doc_id, "_rev": rev}

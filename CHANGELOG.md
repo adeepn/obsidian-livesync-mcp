@@ -18,7 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Refuse a file a device refuses (the chunk-record contract of its decoder,
   invalid revision, unknown reserved key, reserved identifier, a document
   named like a member of `Object.prototype`, a duplicated chunk, malformed
-  attachments) instead of storing records a device drops, and keep what a
+  attachments — a local document's among them, before anything of its batch
+  is written) instead of storing records a device drops, and keep what a
   device committed before refusing: the chunk batch, and the other records
   of a batch with one refused member. Three inputs a device accepts are
   refused as well because what it then holds depends on its engine, adapter
@@ -64,7 +65,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the new revision is a root above the hash it spells, as it is on a device;
   the leaves there stay as conflicts and the note is readable again. The tree
   that names the revision is the one of the document written: the chain of
-  the base is not taken along. A deletion is put over the object the same
+  the base is not taken along, its generation is its own, and the chain
+  published is the new revision's path there once the adapter's merge has
+  attached it, the merge choosing the branch where several hold the base. A deletion is put over
+  the object the same
   `get` returned. A revision of a
   format PouchDB refuses, a live winner whose slot holds no body and a
   revision-deleted winner the tree does not name are refused to writers as
@@ -73,6 +77,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   updating or deleting it changes nothing; a revision-deleted chunk counts as
   missing. A deletion of an object that is not a live note publishes nothing,
   where a device writes a revision over it.
+- Name each written revision by the base's generation plus one, as a double adds
+  it, as core does: a first revision a device stores at 0 is followed by 1,
+  where the peer refused the write; from 2^53 on, where a double holds no next
+  integer, the revision named is a sibling of the base's (its own generation at
+  2^53 and at 2^53 + 1, 2^53 + 4 at 2^53 + 2), and the chain published is the
+  one the plugin reads back from the tree pouchdb-merge roots there. Over a
+  revision-deleted winner whose generation prints with an exponent a device's
+  database throws inside the put and writes nothing; the peer refuses the
+  write.
+- Name the revision of a forced put by a uuid, as pouchdb-utils `rev` does
+  over a base a raw `get` handed: over a leaf whose id lies below every uuid a
+  device's write always wins, where an id drawn from every hex string could
+  lose. Where the plugin's put names no revision and PouchDB hashes the
+  device's own document, the peer draws the id.
 - Publish each new revision with the chain a device reports for it, read both
   deletion flags with JavaScript truthiness on both backends, and refuse a
   winning revision the tree does not name by string to every reader, as a
@@ -91,7 +109,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the adapter's transaction stores them: every document's records start
   together and a document's next record waits for the write before it, so a
   shared slot holds the body stored last in that order. A raw `get` returns the body of the winner's slot as
-  it was stored, its deletion flag included. State of earlier releases is
+  it was stored, its deletion flag included. A note is not published over a
+  chunk whose tree is there and whose body is not: it could not be read
+  back. State of earlier releases is
   replayed on first open, and a body a replay stems away is kept beside.
 - Rebuild state written by earlier releases on first open, in one transaction
   taken before the schema is inspected: no body the old state held is
