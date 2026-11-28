@@ -82,8 +82,9 @@ runs unmodified on a pinned IndexedDB implementation and is the reference; the
 unmodified memory adapter is run beside it as a cross-check. The fixture also records `Number` and `parseInt` of a corpus
 of strings and the characters `Number` trims, the plugin's own write and delete
 paths over forty-five starting states, four bases handed to the put directly and the platform's base64 decode. `tests/test_journal_winner.py`
-holds the journal store to the same winner, leaves, conflicts, chain, stored bodies
-and file outcome after every file, applied or refused, every write and deletion to the
+holds the journal store to the same winner, listing, path read (the plugin's own,
+executed as pinned), leaves, conflicts, chain, stored bodies and file outcome after every
+file, applied or refused, every write and deletion to the
 same base, generation, ancestry and conflicts, and the port's number conversions
 to the engine's.
 `tests/test_revision_tree_fuzz.py` holds that no JSON value fails the port with

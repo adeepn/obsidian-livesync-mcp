@@ -63,7 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   revision-deleted winner PouchDB attaches the write below the tombstone.
   Where the tree does not name the base's revision (`2-7` for the hash `7`),
   the new revision is a root above the hash it spells, as it is on a device;
-  the leaves there stay as conflicts and the note is readable again. The tree
+  the leaves there stay as conflicts and a read with the chain succeeds
+  again. The tree
   that names the revision is the one of the document written: the chain of
   the base is not taken along, its generation is its own, and the chain
   published is the new revision's path there once the adapter's merge has
@@ -71,9 +72,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the object the same
   `get` returned. A revision of a
   format PouchDB refuses, a live winner whose slot holds no body and a
-  revision-deleted winner the tree does not name are refused to writers as
-  they are to readers: PouchDB answers such writes with an error and writes
-  nothing. A revision tombstone is still an absent note for every reader, and
+  revision-deleted winner the tree does not name are refused to writers:
+  PouchDB answers such writes with an error and writes nothing. A revision tombstone is still an absent note for every reader, and
   updating or deleting it changes nothing; a revision-deleted chunk counts as
   missing. A deletion of an object that is not a live note publishes nothing,
   where a device writes a revision over it.
@@ -104,6 +104,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   names no revision conflicts; the peer lists the note and refuses the
   write. State written by builds of this change before the flag was kept
   beside the name is set aside and rebuilt from the journal.
+- Read a note as the plugin's path read reads it (`getDBEntryMeta` with
+  deleted documents included): a plain `get`, and where that answers
+  deleted or missing, the revision the keyed listing names, read by name
+  and confirmed. No chain is asked for. The reader had followed a `get`
+  with `revs` and refused a winning revision the stored tree does not name
+  by string — a numeric hash, one with a hyphen, a negative position, a
+  hash beyond every double — which the plugin reads, copies, moves and
+  writes to its vault. The oracle executes the plugin's own read for every
+  document of every case.
 - Stop at the first stored document of an ignore file's names in the S3
   journal backend, as the CouchDB backend does and as a device has one
   file. One that is deleted or cannot be read is an absent ignore file;
@@ -114,10 +123,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   device's write always wins, where an id drawn from every hex string could
   lose. Where the plugin's put names no revision and PouchDB hashes the
   device's own document, the peer draws the id.
-- Publish each new revision with the chain a device reports for it, read both
-  deletion flags with JavaScript truthiness on both backends, and refuse a
-  winning revision the tree does not name by string to every reader, as a
-  device's `get` with `revs` fails on it.
+- Publish each new revision with the chain a device reports for it, and read
+  both deletion flags with JavaScript truthiness on both backends.
 - Store each body in the by-sequence slot the IndexedDB adapter stores it in,
   `<id>::<rev>`, and read the document and the revision back off that name as
   the adapter's `decodeDoc` does. A revision that holds a colon is cut there,
