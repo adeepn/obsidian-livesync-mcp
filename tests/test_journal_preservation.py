@@ -74,7 +74,8 @@ async def test_peer_refusal_or_unapplied_local_commit_preserves_readable_notes(t
             assert local_state(after['sql']) == local_state(state['sql'])
             added = [line for line in after['sql'] if line not in state['sql']
                      and not line.startswith('INSERT INTO "outbound"')]
-            assert len(added) == 2 and all("VALUES('h:" in line for line in added)
+            # Its body, its tree and its winner's name: one document.
+            assert len(added) == 3 and all("VALUES('h:" in line for line in added)
             assert len(backend._store.outbound_journals()) == 2
         await assert_preserved(backend, before)
         await fresh.startup_check()

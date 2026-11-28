@@ -322,7 +322,37 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
         "number-exponent-overflow", "number-negative-exponent-overflow", "number-nested-overflow",
         "messy-45", "messy-50"]
     # Every other case, refused files included: the unmodified memory adapter holds the same.
-    assert len(FIXTURE["cases"]) == 618
+    assert len(FIXTURE["cases"]) == 624
+    # A revision hash beyond every double. Its name is spelled while the batch runs; the tree
+    # is stored as JSON, where the number is null, and the winner is named from the stored
+    # tree afterwards. A raw get finds the body by the stored name, a read with the chain
+    # cannot name it, and a later record whose chain spells the number attaches above it.
+    held = {case["name"]: [view[0] for view in case["views"]] for case in FIXTURE["cases"]
+            if case["name"].startswith("nonfinite-hash")}
+    assert {name: [view["winner"] for view in views] for name, views in held.items()} == {
+        "nonfinite-hash-array": ["1-"], "nonfinite-hash-number": ["1-null"],
+        "nonfinite-hash-supplied": ["1-null"],
+        "nonfinite-hash-number-then-child": ["1-null", "2-y"],
+        "nonfinite-hash-array-then-child": ["1-", "2-y"],
+        "nonfinite-hash-and-sibling": ["2-5"]}
+    assert held["nonfinite-hash-array"][0]["plain"] == {"id": "n", "rev": "1-Infinity", "deleted": False}
+    assert held["nonfinite-hash-array"][0]["read"] == {"error": "invalid rev tree"}
+    assert held["nonfinite-hash-supplied"][0]["plain"] == {"error": "missing"}
+    assert held["nonfinite-hash-number-then-child"][1]["read"]["revisions"] == {"start": 2, "ids": ["y", None]}
+    assert held["nonfinite-hash-array-then-child"][1]["read"]["revisions"] == {"start": 2, "ids": ["y", [None]]}
+    assert held["nonfinite-hash-array-then-child"][1]["conflicts"] == ["1-"]
+    # A revision-deleted leaf whose hash is null in the stored tree is not reported deleted:
+    # a device names a revision by a string. A raw get hands the plugin its body, and the
+    # write goes over it as over a live one.
+    tombstone = next(entry for entry in FIXTURE["writes"] if entry["name"] == "nonfinite-hash-tombstone")["idb"]["write"]
+    assert tombstone["base"] == {"id": "n.md", "rev": "1-Infinity"}
+    assert (tombstone["value"]["ancestors"], tombstone["value"]["conflicts"]) == (["Infinity"], [])
+    # Beside a numeric leaf of its position, in one batch: the winner is named in memory, where
+    # Infinity is not below 5, and again from the stored tree, where null is below 5. A plain
+    # get serves the leaf named first, and the tree names the other as the winner.
+    sibling = held["nonfinite-hash-and-sibling"][0]
+    assert (sibling["plain"], sibling["winner"], sibling["conflicts"], sibling.get("deleted")) == (
+        {"id": "n", "rev": "2-Infinity", "deleted": False}, "2-5", ["2-null"], None)
 
 
 @pytest.mark.parametrize("name", ["number-integer-overflow", "number-integer-overflow-short",
@@ -414,7 +444,9 @@ def test_fixture_receives_through_the_published_database():
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
         "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
         "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
-        "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid"]
+        "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
+        "nonfinite-hash-array", "nonfinite-hash-number", "nonfinite-hash-supplied",
+        "nonfinite-hash-tombstone"]
     for entry in FIXTURE["writes"]:
         for attempt in (*entry["idb"].values(), *entry["level"].values()):
             assert attempt["base"] is None or set(attempt["base"]) == {"id", "rev"}
@@ -656,7 +688,8 @@ UNWRITABLE = {"colon-revision": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_
               "padded-tombstone": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
               "double-limit": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
-              "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
+              "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE}
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -731,10 +764,10 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         device = entry["idb"]["write"]
         tree = backend._store._tree("n.md")
         if device["base"] is None:
-            assert tree is None or is_deleted(tree, winning_rev(tree)) or backend._store._body(
-                "n.md", winning_rev(tree)) is None
+            assert tree is None or backend._store.raw_get("n.md") is None
         else:
-            body = backend._store._body("n.md", winning_rev(tree))
+            # A raw get finds the winning body by the name the adapter stored.
+            body = backend._store.raw_get("n.md")
             assert (body["_id"], body["_rev"]) == (device["base"]["id"], device["base"]["rev"])
         if name in UNWRITABLE:
             assert device["value"]["ok"] is False
@@ -1019,6 +1052,13 @@ async def test_a_winner_the_tree_does_not_name_is_not_read_and_is_written_over_a
         await backend.close()
 
 
+def store_tree(backend, doc_id, tree):
+    """Store a changed tree as the store stores one: the winner's name with it,
+    as an adapter that wrote such a tree would have kept it."""
+    with backend._store._conn:
+        backend._store._store_tree(doc_id, tree)
+
+
 def legacy_chunk_file(backend, chunk_id, data):
     """A chunk file as a release before chunk documents wrote it."""
     chunk_file = backend._store._chunk_path(chunk_id)
@@ -1037,9 +1077,7 @@ async def test_a_note_is_not_published_over_a_chunk_whose_body_is_missing(tmp_pa
         backend._store.apply_journal("seed", {}, [{"_id": unsound, "_rev": "1-u", "type": "leaf", "data": "unsound"}])
         tree = backend._store._tree(unsound)
         tree[0][1][0] = 7
-        with backend._store._conn:
-            backend._store._conn.execute("UPDATE rev_trees SET tree = ? WHERE doc_id = ?",
-                                         (json.dumps(tree), _db_key(unsound)))
+        store_tree(backend, unsound, tree)
         assert backend._store.winner(unsound) is None
         storage.put_calls.clear()
         with pytest.raises(StorageError) as refused:
@@ -1070,9 +1108,7 @@ async def test_the_chunk_document_decides_over_a_file_of_an_earlier_release(tmp_
         # revision is always the hash of its body.
         tree = backend._store._tree(unsound)
         tree[0][1][0] = 7
-        with backend._store._conn:
-            backend._store._conn.execute("UPDATE rev_trees SET tree = ? WHERE doc_id = ?",
-                                         (json.dumps(tree), _db_key(unsound)))
+        store_tree(backend, unsound, tree)
         legacy_chunk_file(backend, sound, "stale file")
         legacy_chunk_file(backend, unsound, "file-hidden")
         assert (await backend.read_note("sound.md"))["text"] == "held"

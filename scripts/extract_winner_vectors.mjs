@@ -1024,6 +1024,24 @@ try {
       ['number-underflow', ',"mtime":1e-999'],
       ['number-nested-overflow', ',"eden":{"x":[' + '7'.repeat(4500) + ',1e500,-2e500]}'],
     ].map(([kind, tail]) => [kind, [FRAMED(tail)]]),
+    // A revision hash beyond every double. The name of a revision is spelled while the batch
+    // runs; both adapters store the tree as JSON, where such a number becomes null, and
+    // spell the winner from the stored tree afterwards.
+    ...[
+      ['nonfinite-hash-array', ',"_revisions":{"start":1,"ids":[[1e400]]}'],
+      ['nonfinite-hash-number', ',"_revisions":{"start":1,"ids":[1e400]}'],
+      ['nonfinite-hash-supplied', ',"_rev_tree":[{"pos":1,"ids":[1e400,{"status":"available"},[]]}]'],
+    ].map(([kind, tail]) => [kind, [FRAMED(tail)]]),
+    ['nonfinite-hash-number-then-child', [FRAMED(',"_revisions":{"start":1,"ids":[1e400]}'),
+      '{"_id":"n","_rev":"2-y","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":["y",1e400]}}\n']],
+    ['nonfinite-hash-array-then-child', [FRAMED(',"_revisions":{"start":1,"ids":[[1e400]]}'),
+      '{"_id":"n","_rev":"2-y","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":["y",[1e400]]}}\n']],
+    // A hash beyond every double beside a numeric one of the same position, in one batch, as
+    // raw frames: the winner is named in memory, where Infinity is not below 5, and again from
+    // the stored tree, where null is below 5. The two names differ, and the adapter keeps the
+    // first: a plain get serves one leaf, the tree names the other.
+    ['nonfinite-hash-and-sibling', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[1e400,"a"]}}\n'
+      + '{"_id":"n","_rev":"2-5","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[5]}}\n']],
   ];
   for (let index = 0; index < permutations.length; index++) {
     NAMED.push(['perm' + index, permutations[index].map(record => [record])]);
@@ -1268,6 +1286,13 @@ try {
     // below the greatest uuid there is: only the greatest uuid ranks above it.
     'tie-at-the-greatest-uuid': [[{_id: 'n.md', _rev: '5-q', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 5, ids: ['ffffffffffff4ffc8000000000000000:4-b']}}]],
+    // A revision hash beyond every double, as raw frames: JSON.stringify cannot spell it.
+    ...Object.fromEntries([
+      ['nonfinite-hash-array', ',"_revisions":{"start":1,"ids":[[1e400]]}'],
+      ['nonfinite-hash-number', ',"_revisions":{"start":1,"ids":[1e400]}'],
+      ['nonfinite-hash-supplied', ',"_rev_tree":[{"pos":1,"ids":[1e400,{"status":"available"},[]]}]'],
+      ['nonfinite-hash-tombstone', ',"_rev":"1-d","_deleted":true,"_revisions":{"start":1,"ids":[1e400]}'],
+    ].map(([kind, tail]) => [kind, ['{"_id":"n.md","_rev":"1-x","type":"plain","path":"n.md","children":[]' + tail + '}\n']])),
   };
   // The platform atob, as the browser build of PouchDB uses it for attachment data.
   const BASE64 = ['', 'aGVsbG8=', 'aGVsbG8', 'aGVs bG8=', 'aGVs\nbG8=', 'aGVsbG8===', 'a=bc', 'a', 'ab', 'abc', 'abcd', '=', '==',

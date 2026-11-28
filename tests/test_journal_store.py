@@ -28,7 +28,7 @@ import pytest
 import journal_store
 from journal_codec import parse_journal
 from journal_store import JournalStore, _KEY_ESCAPED, _db_key, _db_unkey
-from revision_tree import forced_merge, forced_revision
+from revision_tree import forced_merge, forced_revision, persisted_tree, winning_rev
 from livesync_format import clone_metadata
 from replay_limits import ReplayBudgetExceeded
 from livesync_format import PATH_IDENTITY_LEGACY, PATH_IDENTITY_NFC
@@ -153,8 +153,6 @@ class TestRevisionTree:
         ({"_id": "n.md", "_rev": "1-x", "_revisions": {"ids": ["x"]}}, "non-finite-number"),
         ({"_id": "n.md", "_rev": "1-x", "_revisions": {"start": 1, "ids": []}}, "missing-revision-id"),
         ({"_id": "n.md", "_rev": "1-x", "_revisions": {"start": float("inf"), "ids": ["x"]}},
-         "non-finite-number"),
-        ({"_id": "n.md", "_rev": "1-x", "_revisions": {"start": 1, "ids": [float("nan")]}},
          "non-finite-number"),
         ({"_id": "n.md", "_rev": "1-x", "_revisions": ["x"]}, "type-error"),
         # JavaScript's \d is ASCII only: an Arabic-Indic digit before the dash
@@ -1661,3 +1659,104 @@ def test_sensitive_identity_migration_quarantines(tmp_path, identity):
     archived = next(tmp_path.with_name(tmp_path.name + ".quarantine").glob("*/state"))
     old = JournalStore(archived, identity)
     old.close()
+
+
+BEYOND = '{"_id":"n.md","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[1e400]}}\n'
+CHILD = '{"_id":"n.md","_rev":"2-y","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":["y",1e400]}}\n'
+
+
+def receive(store, name, frames):
+    """One journal file of raw frames, as the backend receives it."""
+    journal = parse_journal(frames.encode("utf-8"), name=name)
+    store.apply_journal(name, journal.chunks, journal.docs, records=journal.records)
+
+
+class TestStoredTree:
+    """A tree is stored as both adapters store it, a JSON document in which a
+    number beyond every double is null, and the winning revision's name as the
+    adapter spelled it of the tree in memory. A raw get finds the body by that
+    name; leaves are named from the stored tree, and a later record merges
+    into it."""
+
+    def test_a_hash_beyond_every_double_is_kept_as_a_device_keeps_it(self, store):
+        receive(store, JOURNAL_1, BEYOND)
+        stored = store._conn.execute(
+            "SELECT tree, name FROM rev_trees JOIN rev_winners USING (doc_id) WHERE doc_id = ?",
+            (_db_key("n.md"),)).fetchone()
+        assert json.loads(stored[0]) == [[1.0, [None, {"status": "available"}, []]]]
+        assert _db_unkey(stored[1]) == "1-Infinity"
+        assert winning_rev(store._tree("n.md")) == "1-null"
+        assert store.raw_get("n.md")["_rev"] == "1-Infinity"
+        # A device's get with the chain cannot name the revision in the stored tree.
+        with pytest.raises(ValueError, match="does not name"):
+            store.winner("n.md")
+        assert [leaf["_rev"] for leaf in store.leaves("n.md")] == ["1-null"]
+        assert store.note_ids() == ["n.md"]
+
+    def test_a_name_with_a_lone_unit_is_kept(self, store):
+        store.apply_journal(JOURNAL_1, {}, [revision("1-\ud83d", ["\ud83d"], type="plain", path="n.md", children=[])])
+        reopened = JournalStore(store.state_dir, PATH_IDENTITY_LEGACY)
+        try:
+            assert reopened.raw_get("n.md")["_rev"] == "1-\ud83d"
+            assert reopened.note_ids() == ["n.md"]
+        finally:
+            reopened.close()
+
+    def test_a_later_record_merges_into_the_stored_tree(self, store):
+        receive(store, JOURNAL_1, BEYOND)
+        receive(store, JOURNAL_2, CHILD)
+        assert [leaf["_rev"] for leaf in store.leaves("n.md")] == ["2-y", "1-null"]
+        assert [leaf["_rev"] for leaf in store.conflicts("n.md")] == ["1-null"]
+        assert store.revision_chain("n.md", "2-y") == {"start": 2, "ids": ["y", None]}
+        assert store.raw_get("n.md")["_rev"] == "2-y"
+        assert store.winner("n.md")["_rev"] == "2-y"
+
+    def test_the_winner_is_named_in_memory_and_again_from_the_stored_tree(self, store):
+        # A hash beyond every double beside a numeric leaf of its position, in one batch. In
+        # memory Infinity is not below 5, so the name kept is the first leaf's; from the
+        # stored tree, where null is below 5, the other leaf is the winner.
+        receive(store, JOURNAL_1, '{"_id":"n.md","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[1e400,"a"]}}\n'
+                + '{"_id":"n.md","_rev":"2-5","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[5]}}\n')
+        assert store.raw_get("n.md")["_rev"] == "2-Infinity"
+        assert winning_rev(store._tree("n.md")) == "2-5"
+        assert [leaf["_rev"] for leaf in store.conflicts("n.md")] == ["2-null"]
+        with pytest.raises(ValueError, match="does not name"):
+            store.winner("n.md")
+
+    def test_two_records_of_one_file_merge_in_memory(self, store):
+        # The records of one batch are merged into the tree as it is in memory,
+        # as a device's transaction does; the stored tree is written once, after.
+        note = dict(type="plain", path="n.md", children=[])
+        store.apply_journal(JOURNAL_1, {}, [revision("1-x", [float("inf")], **note),
+                                           revision("2-y", ["y", float("inf")], **note)])
+        assert store._tree("n.md") == [[1.0, [None, {"status": "available"}, [["y", {"status": "available"}, []]]]]]
+        assert store.raw_get("n.md")["_rev"] == "2-y"
+        assert store.winner("n.md")["_rev"] == "2-y"
+
+    def test_a_state_written_before_the_name_was_kept_spells_it(self, store):
+        store.apply_journal(JOURNAL_1, {}, [revision("2-b", ["b", "a"], type="plain", path="n.md", children=[])])
+        with store._conn:
+            store._conn.execute("DELETE FROM rev_winners")
+        assert store.raw_get("n.md")["_rev"] == "2-b"
+        assert store.note_ids() == ["n.md"]
+
+    def test_the_projection_is_json_s(self):
+        assert persisted_tree([[0.0, ["a", {}, []]]]) == [[0.0, ["a", {}, []]]]
+        assert persisted_tree([["x", [float("nan"), {}, []]]]) == [["x", [None, {}, []]]]
+        tree = [[1.0, [[float("inf")], {}, []]]]
+        assert persisted_tree(tree) == [[1.0, [[None], {}, []]]] and tree[0][1][0] == [float("inf")]
+
+
+def test_legacy_rows_are_replayed_as_separate_batches_over_the_stored_tree(tmp_path):
+    # Each legacy row is a batch of its own: the next is merged into the tree
+    # as it was stored, where a number beyond every double is null, as a device
+    # that reads its database before every batch does.
+    TestLegacyState.legacy(tmp_path, [json.loads(BEYOND), json.loads(CHILD)])
+    store = JournalStore(tmp_path, PATH_IDENTITY_LEGACY)
+    try:
+        assert [leaf["_rev"] for leaf in store.leaves("n.md")] == ["2-y", "1-null"]
+        assert store.revision_chain("n.md", "2-y") == {"start": 2, "ids": ["y", None]}
+        assert store.raw_get("n.md")["_rev"] == "2-y"
+        assert store.winner("n.md")["_rev"] == "2-y"
+    finally:
+        store.close()

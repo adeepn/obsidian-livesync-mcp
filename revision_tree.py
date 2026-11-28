@@ -34,9 +34,10 @@ with an underscore, an attachment that is not an object, attachment data that
 is not base64 and a stub naming an attachment the store does not hold. Three
 kinds of input are refused although a device accepts them, because what it
 then holds depends on its engine, its adapter or its build rather than on a
-specification (docs/peer-limitations.md): a revision position or hash that
-converts to a number that is not finite (any other value of a body is held
-as a device holds it), an array-like ``ids`` that lacks an element, and a
+specification (docs/peer-limitations.md): a revision position that
+converts to a number that is not finite (a hash and any other value of a
+body are held as a device holds them), an array-like ``ids`` that lacks an
+element, and a
 supplied ``_rev_tree`` or an attachment that is not well-formed. Attachment data is decoded with the
 forgiving base64 of the browser's ``atob``, the function the build a device
 loads uses.
@@ -485,13 +486,34 @@ def _tree_from_revisions(revisions, opts: dict) -> list:
 
 
 def _identifier(ids, index):
-    """One hash of a chain; absent elements and non-finite numbers are engine-defined."""
+    """One hash of a chain; an absent element is engine-defined.
+
+    A hash is held as it arrives, a number beyond every double included:
+    a device names the revision by it while the batch runs
+    (``start + '-' + ids[0]``) and stores the tree as JSON, where it becomes
+    ``null`` (:func:`persisted_tree`). A position is not: over such a root
+    pouchdb-merge throws, in a callback of the adapter.
+    """
     value = _get(ids, index)
     if value is UNDEFINED:
         raise RecordRefused("missing-revision-id")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        _finite(_number(value))
     return value
+
+
+def persisted_tree(tree: list):
+    """The tree as both adapters store it and read it back: a JSON document,
+    where a number that is not finite is ``null``. (A negative zero is left
+    as it is: nothing a device does tells it from a zero.) The name a device
+    spells for a revision is spelled before, of the tree as it is in memory
+    (:func:`winning_rev`), and stays spelled in the adapter's metadata.
+    """
+    if isinstance(tree, list):
+        return [persisted_tree(item) for item in tree]
+    if isinstance(tree, dict):
+        return {key: persisted_tree(value) for key, value in tree.items()}
+    if isinstance(tree, float):
+        return tree if math.isfinite(tree) else None
+    return tree
 
 
 def _supplied_tree(value) -> list:

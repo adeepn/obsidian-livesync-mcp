@@ -86,6 +86,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   revision-deleted winner whose generation prints with an exponent a device's
   database throws inside the put and writes nothing; the peer refuses the
   write.
+- Hold a revision hash that converts to a number beyond every double, as a
+  device holds it, where the peer refused the file: the tree is stored as
+  the adapters store it, a JSON document in which the number is null, and
+  the winner's name as the adapter spelled it while the batch ran. A raw
+  `get` finds the base by that name; leaves and conflicts are named from
+  the stored tree, a later record merges into it, and a read with the
+  chain is refused as a device fails it. A revision position beyond every
+  double is still refused: over such a root pouchdb-merge throws.
+- Stop at the first stored document of an ignore file's names in the S3
+  journal backend, as the CouchDB backend does and as a device has one
+  file. One that is deleted or cannot be read is an absent ignore file;
+  rules stored under the name a release before the prefix used no longer
+  come back into force.
 - Name the revision of a forced put by a uuid, as pouchdb-utils `rev` does
   over a base a raw `get` handed: over a leaf whose id lies below every uuid a
   device's write always wins, where an id drawn from every hex string could
