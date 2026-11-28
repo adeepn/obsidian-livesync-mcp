@@ -930,11 +930,9 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
 
     @staticmethod
     def _winner(store: JournalStore, doc_id: str) -> dict | None:
-        """The store's winner, its refusal of an unnamed revision as a typed error."""
-        try:
-            return store.winner(doc_id)
-        except ValueError as exc:
-            raise JournalBackend._translate_decode_error(exc) from None
+        """The document the plugin's path read returns
+        (:meth:`JournalStore.winner`), which raises nothing."""
+        return store.winner(doc_id)
 
     @staticmethod
     def _raw(store: JournalStore, doc_id: str, path: str) -> dict | None:
