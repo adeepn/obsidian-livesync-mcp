@@ -864,6 +864,22 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         await backend.close()
 
 
+async def test_a_note_two_leaves_name_alike_is_listed_and_not_read(tmp_path):
+    # The stored tree names the winner deleted, and the adapter kept the other leaf's
+    # name with "not deleted". A device's listing names the note by that name and its
+    # get answers deleted; the peer's listing follows the one and its reads the other.
+    entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == "nonfinite-hash-and-null-tombstone")
+    assert (entry["idb"]["write"]["base"], entry["idb"]["write"]["value"]["status"]) == (None, 409)
+    backend, _ = await seeded(entry, tmp_path)
+    try:
+        assert [(meta["path"], meta["rev"]) for meta in await backend.list_notes()] == [("n.md", "1-Infinity")]
+        with pytest.raises(NoteNotFound):
+            await backend.get_meta("n.md")
+        assert await backend.read_note("n.md") is None
+    finally:
+        await backend.close()
+
+
 @pytest.mark.parametrize("name", STATES)
 async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
     # deleteDBEntryByPath puts the object the raw get returned, so over a shared
