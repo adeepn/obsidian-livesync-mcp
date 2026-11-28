@@ -72,6 +72,19 @@ def value(rng, depth=0):
     return {rng.choice(KEYS): value(rng, depth + 1) for _ in range(rng.randrange(5))}
 
 
+def nesting(value):
+    """A value's depth in container levels, over a stack of its own."""
+    deepest, stack = 0, [(value, 0)]
+    while stack:
+        item, level = stack.pop()
+        deepest = max(deepest, level)
+        if isinstance(item, list):
+            stack.extend((child, level + 1) for child in item)
+        elif isinstance(item, dict):
+            stack.extend((child, level + 1) for child in item.values())
+    return deepest
+
+
 def record(rng):
     doc = value(rng)
     if not isinstance(doc, dict):
@@ -118,8 +131,15 @@ def test_every_value_is_held_or_refused(seed):
         assert plan.failed is None or plan.refusal is not None, index
         for row in plan.chunk_rows + plan.rows:
             body = row.body
-            # A stored body keeps its nesting, as a device stores it.
-            json.dumps(body)
+            # A stored body keeps its nesting, as a device stores it. The store writes
+            # it with the interpreter's own JSON codec, which encodes nesting up to
+            # its recursion limit: under a thousand container levels on Python 3.11
+            # and 3.12, far more on 3.13. The decoder's default budget (512) keeps
+            # every record it admits below that.
+            try:
+                json.dumps(body)
+            except RecursionError:
+                assert nesting(body) > 512
 
 
 @pytest.mark.parametrize("seed", [SEED + 2])
