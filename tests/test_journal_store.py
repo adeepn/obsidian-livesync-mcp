@@ -27,7 +27,8 @@ import pytest
 
 import journal_store
 from journal_codec import parse_journal
-from journal_store import JournalStore, _KEY_ESCAPED, _db_key, _db_unkey
+from diagnostic_codes import DiagnosticCode
+from journal_store import JournalStore, NoteDecodeError, _KEY_ESCAPED, _db_key, _db_unkey
 from revision_tree import forced_merge, forced_revision, persisted_tree, winning_rev
 from livesync_format import clone_metadata
 from replay_limits import ReplayBudgetExceeded
@@ -1773,6 +1774,132 @@ class TestStoredTree:
         assert persisted_tree([["x", [float("nan"), {}, []]]]) == [["x", [None, {}, []]]]
         tree = [[1.0, [[float("inf")], {}, []]]]
         assert persisted_tree(tree) == [[1.0, [[None], {}, []]]] and tree[0][1][0] == [float("inf")]
+
+MIXED = ('{"_id":"n.md","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[1e400]}}\n'
+         '{"_id":"n.md","_rev":"1-null","type":"plain","path":"n.md","children":[],"_deleted":true,'
+         '"_revisions":{"start":1,"ids":["null"]}}\n')
+SIBLING = '{"_id":"n.md","_rev":"1-5","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[5]}}\n'
+
+
+class TestKeptFlag:
+    """Beside the winner's name the adapter keeps whether that revision is
+    deleted, both of the tree as it was in memory while the batch ran. The
+    listing and the admission of a write that names no revision go by them
+    (`allDocs`, `updateDoc`); a plain `get` finds the body by the name and
+    reads deletion from the stored tree."""
+
+    def test_a_live_winner_the_stored_tree_names_deleted(self, store):
+        # A number beyond every double beside a revision-deleted leaf whose hash is
+        # the string "null", in one batch. The stored tree names both leaves alike,
+        # so its winner is deleted; in memory the live leaf won under its own name,
+        # and "not deleted" is what the adapter kept.
+        receive(store, JOURNAL_1, MIXED)
+        tree = store._tree("n.md")
+        assert winning_rev(tree) == "1-null"
+        assert store._kept("n.md", tree) == ("1-Infinity", False)
+        assert store.raw_get("n.md") is None
+        assert store.winner("n.md")["_deleted"] is True
+        assert store.note_ids() == ["n.md"]
+        # A device answers a write that names no revision with a conflict: the
+        # adapter's flag says "not deleted", so the put is not one over a deleted
+        # document, and its tree names no revision for it to descend from.
+        with pytest.raises(NoteDecodeError) as refused:
+            store.put_base("n.md", "n.md")
+        assert refused.value.diagnostic.code is DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY
+        reopened = JournalStore(store.state_dir, PATH_IDENTITY_LEGACY)
+        try:
+            assert reopened._kept("n.md", reopened._tree("n.md")) == ("1-Infinity", False)
+            assert reopened.note_ids() == ["n.md"]
+            assert reopened.raw_get("n.md") is None
+        finally:
+            reopened.close()
+
+    def test_a_tombstone_keeps_its_flag_and_a_revival_is_admitted(self, store):
+        note = dict(type="plain", path="n.md", children=[])
+        store.apply_journal(JOURNAL_1, {}, [revision("1-a", ["a"], **note)])
+        assert store._kept("n.md", store._tree("n.md")) == ("1-a", False)
+        store.apply_journal(JOURNAL_2, {}, [revision("2-b", ["b", "a"], _deleted=True, **note)])
+        assert store._kept("n.md", store._tree("n.md")) == ("2-b", True)
+        assert store.note_ids() == []
+        base = store.put_base("n.md", "n.md")
+        assert (base["_id"], base["_rev"], base["_deleted"]) == ("n.md", "2-b", True)
+        # The flag is the last batch's.
+        store.apply_journal("1700000002000-docs.jsonl.gz", {}, [revision("3-c", ["c", "b", "a"], **note)])
+        assert store._kept("n.md", store._tree("n.md")) == ("3-c", False)
+        assert store.note_ids() == ["n.md"]
+        assert store.put_base("n.md", "n.md")["_rev"] == "3-c"
+
+
+class TestStateWithoutTheFlag:
+    """State written by builds of this change before the flag was kept beside
+    the name is not what an adapter stores: the first of them kept no name and
+    the second no flag. It is set aside, and what replaces it is built by the
+    next replay as a device's database is."""
+
+    @staticmethod
+    def written_earlier(store, layout):
+        receive(store, JOURNAL_1, BEYOND)
+        with store._conn:
+            if layout == "no table":
+                # That build stored the tree as it held it in memory.
+                store._conn.execute("DROP TABLE rev_winners")
+                store._conn.execute("UPDATE rev_trees SET tree = ? WHERE doc_id = ?",
+                                    (json.dumps([[1, [float("inf"), {"status": "available"}, []]]]), _db_key("n.md")))
+            else:
+                store._conn.execute("ALTER TABLE rev_winners RENAME TO earlier")
+                store._conn.execute("CREATE TABLE rev_winners (doc_id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+                store._conn.execute("INSERT INTO rev_winners SELECT doc_id, name FROM earlier")
+                store._conn.execute("DROP TABLE earlier")
+        store.close()
+
+    @pytest.mark.parametrize("layout", ["no table", "no flag"])
+    def test_the_state_is_set_aside_untouched(self, tmp_path, layout):
+        state = tmp_path / "state"
+        self.written_earlier(JournalStore(state, PATH_IDENTITY_LEGACY), layout)
+        reopened = JournalStore(state, PATH_IDENTITY_LEGACY)
+        try:
+            assert not reopened.processed(JOURNAL_1)
+            assert reopened._tree("n.md") is None
+        finally:
+            reopened.close()
+        archived = next(state.with_name("state.quarantine").glob("*/state"))
+        conn = sqlite3.connect(archived / DB_PATH)
+        try:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(rev_winners)")}
+            stored = conn.execute("SELECT tree FROM rev_trees").fetchone()[0]
+        finally:
+            conn.close()
+        assert ("rev_winners" in tables, "deleted" in columns) == (layout == "no flag", False)
+        assert (json.loads(stored) == [[1, [float("inf"), {"status": "available"}, []]]]) is (layout == "no table")
+
+    def test_the_replay_names_the_winner_as_a_fresh_one_does(self, tmp_path):
+        # Over the earlier state a later file left the winner under the name that
+        # build had spelled from its own tree; a device and a fresh replay name the
+        # other leaf.
+        kept = []
+        for name in ("state", "fresh"):
+            path = tmp_path / name
+            if name == "state":
+                self.written_earlier(JournalStore(path, PATH_IDENTITY_LEGACY), "no table")
+            store = JournalStore(path, PATH_IDENTITY_LEGACY)
+            try:
+                receive(store, JOURNAL_1, BEYOND)
+                receive(store, JOURNAL_2, SIBLING)
+                kept.append((store._kept("n.md", store._tree("n.md")), store.raw_get("n.md"),
+                             store.put_base("n.md", "n.md")))
+            finally:
+                store.close()
+        assert kept[0] == kept[1]
+        assert kept[1][0] == ("1-5", False)
+        assert kept[1][2]["_rev"] == "1-5"
+        # A state of the current layout is opened where it is.
+        store = JournalStore(tmp_path / "fresh", PATH_IDENTITY_LEGACY)
+        try:
+            assert store.processed(JOURNAL_2)
+        finally:
+            store.close()
+        assert not (tmp_path / "fresh.quarantine").exists()
 
 
 def test_legacy_rows_are_replayed_as_separate_batches_over_the_stored_tree(tmp_path):

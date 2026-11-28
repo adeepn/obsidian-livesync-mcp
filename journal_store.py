@@ -24,7 +24,8 @@ Design notes:
   document's revision tree, which is stemmed to the device's limit of 100
   revisions per path. The ``rev_trees`` table holds one tree per document,
   as a JSON document like the adapters' stores; ``rev_winners`` holds the
-  name each adapter kept for the winning revision; the ``docs`` table holds
+  name each adapter kept for the winning revision and whether it is deleted;
+  the ``docs`` table holds
   every stored revision's body, keyed by the revision the device keeps. The winning revision is the leaf that is not
   revision-deleted (``_deleted``), then the one at the highest position, then
   the greatest hash. LiveSync's ``deleted`` flag is the note's own state and
@@ -298,7 +299,8 @@ CREATE TABLE IF NOT EXISTS rev_trees (
 );
 CREATE TABLE IF NOT EXISTS rev_winners (
     doc_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL
+    name TEXT NOT NULL,
+    deleted INTEGER NOT NULL
 );
 """
 
@@ -419,6 +421,22 @@ class JournalStore:
             self.__init__(self.state_dir, path_identity,
                           text_verdict_cache_entries=text_verdict_cache_entries)
             return
+        # A tree written before the winner's name and deletion flag were kept
+        # beside it, by builds of this change that were not released, is not what
+        # a device stores: its winner was named from the tree as stored, which for
+        # a hash beyond every double is not the name an adapter keeps. No release
+        # wrote that layout.
+        tables = {row[0] for row in self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "rev_trees" in tables:
+            kept = {row[1] for row in self._conn.execute("PRAGMA table_info(rev_winners)")}
+            if {"name", "deleted"} - kept:
+                self._conn.close()
+                self._quarantine('journal state was written by an unreleased build; it was quarantined at '
+                                 '<omitted> and will be rebuilt from the journal')
+                self.__init__(self.state_dir, path_identity,
+                              text_verdict_cache_entries=text_verdict_cache_entries)
+                return
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_SCHEMA_V1)
@@ -585,14 +603,18 @@ class JournalStore:
         ).fetchone()
         return None if row is None else json.loads(row[0])
 
-    def _winning_name(self, doc_id: str, tree: list) -> str:
-        """The name the adapter stored for the document's winning revision.
-        A state written before the name was kept holds no tree that spells
-        its winner otherwise, so it is spelled from the tree there."""
+    def _kept(self, doc_id: str, tree: list) -> tuple[str, bool]:
+        """What the adapter kept for the document's winning revision: its
+        name and whether it is deleted, both of the tree as it was in memory
+        while the last batch ran. Where no row is kept, as for a tree planted
+        without one, both are read from the tree."""
         row = self._conn.execute(
-            "SELECT name FROM rev_winners WHERE doc_id = ?", (_db_key(doc_id),)
+            "SELECT name, deleted FROM rev_winners WHERE doc_id = ?", (_db_key(doc_id),)
         ).fetchone()
-        return winning_rev(tree) if row is None else _db_unkey(row[0])
+        if row is None:
+            winner = winning_rev(tree)
+            return winner, is_deleted(tree, winner)
+        return _db_unkey(row[0]), bool(row[1])
 
     def _body(self, doc_id: str, rev: str) -> dict | None:
         """The body stored in the by-sequence slot ``doc_id::rev``, read as the
@@ -620,19 +642,23 @@ class JournalStore:
 
     def _store_tree(self, doc_id: str, tree: list) -> None:
         """Store a document's tree as both adapters do: the tree as a JSON
-        document, and beside it the winning revision's name, spelled of the
-        tree as it was in memory while the batch ran (the adapter's
-        ``winningRev``, pouchdb-adapter-idb ``encodeMetadata``). A later
-        operation merges over the stored tree and names leaves from it; a
-        ``get`` finds the winning body by the stored name.
+        document, and beside it the winning revision's name and whether that
+        revision is deleted, both taken of the tree as it was in memory while
+        the batch ran (the adapter's ``winningRev`` and ``deletedOrLocal``,
+        pouchdb-adapter-idb ``encodeMetadata``). A later operation merges over
+        the stored tree and names leaves from it; a ``get`` finds the winning
+        body by the stored name and reads deletion from the stored tree; the
+        listing and the admission of a write that names no revision go by the
+        stored flag (``allDocs``, ``updateDoc``).
         """
+        winner = winning_rev(tree)
         self._conn.execute(
             "INSERT OR REPLACE INTO rev_trees(doc_id, tree) VALUES (?, ?)",
             (_db_key(doc_id), json.dumps(persisted_tree(tree))),
         )
         self._conn.execute(
-            "INSERT OR REPLACE INTO rev_winners(doc_id, name) VALUES (?, ?)",
-            (_db_key(doc_id), _db_key(winning_rev(tree))),
+            "INSERT OR REPLACE INTO rev_winners(doc_id, name, deleted) VALUES (?, ?, ?)",
+            (_db_key(doc_id), _db_key(winner), int(is_deleted(tree, winner))),
         )
 
     # -- Journal replay ------------------------------------------------------
@@ -879,7 +905,7 @@ class JournalStore:
             return None
         # The name is the one the adapter stored; the deletion state is read
         # from the stored tree, as a device's get reads it.
-        rev = self._winning_name(doc_id, tree)
+        rev = self._kept(doc_id, tree)[0]
         body = self._body(doc_id, rev)
         if body is None:
             # A device's get looks the winning revision up by name and reports
@@ -912,7 +938,7 @@ class JournalStore:
             return None
         if is_deleted(tree, winning_rev(tree)):
             return None
-        body = self._body(doc_id, self._winning_name(doc_id, tree))
+        body = self._body(doc_id, self._kept(doc_id, tree)[0])
         return None if body is None else _with_stubs(body)
 
     def delete_base(self, doc_id: str, path: str) -> dict | None:
@@ -935,11 +961,11 @@ class JournalStore:
         That is the body a raw ``get`` hands to the ``put``
         (`EntryManagerImpls.ts:295`), with the revision core refuses refused
         as a deletion's is. Where that ``get`` reports the document missing
-        and one is, the ``put`` goes without a revision and PouchDB attaches
-        it below a revision-deleted winner the tree names
-        (pouchdb-adapter-utils ``updateDoc``): the winner is returned for
-        that, its stored body if one is. Any other such document makes
-        PouchDB answer the write with a conflict, and raises
+        and one is, the ``put`` goes without a revision; PouchDB attaches it
+        below the winner the tree names only where the adapter kept that
+        winner deleted (pouchdb-adapter-utils ``updateDoc``): the winner is
+        returned for that, its stored body if one is. Any other such
+        document makes PouchDB answer the write with a conflict, and raises
         :class:`NoteDecodeError` here, so that nothing is published over it.
         """
         tree = self._tree(doc_id)
@@ -950,9 +976,13 @@ class JournalStore:
             return base
         rev = winning_rev(tree)
         if _named(tree, rev):
-            if is_deleted(tree, rev):
-                # A raw get reports this winner missing, so the put names no
-                # revision of the body's; PouchDB takes the winner's.
+            # A raw get reports this winner missing, so the put names no revision of
+            # the body's; PouchDB takes the winner's. A write that names no revision
+            # is admitted over a deleted document only (updateDoc, previouslyDeleted),
+            # and deleted is the flag the adapter kept, not what the stored tree
+            # says of the winner's name: where a number beyond every double gives
+            # two leaves one name, the two disagree.
+            if self._kept(doc_id, tree)[1]:
                 base = _served(self._body(doc_id, rev) or {"_id": doc_id}, True)
                 base["_id"], base["_rev"] = doc_id, rev
                 return base
@@ -1011,7 +1041,9 @@ class JournalStore:
     # -- Note reads ----------------------------------------------------------
 
     def note_ids(self) -> list[str]:
-        """Sorted ids of live notes: documents whose winning revision is a live note."""
+        """Sorted ids of live notes: the documents the adapter's listing names,
+        by the winner's kept name and deletion flag (``allDocs``), whose
+        winning body is a note."""
         result: list[str] = []
         for stored_id, stored in self._conn.execute(
             "SELECT doc_id, tree FROM rev_trees ORDER BY doc_id"
@@ -1021,9 +1053,11 @@ class JournalStore:
                 # A chunk document is never a note (journalReceive.ts:8-15).
                 continue
             tree = json.loads(stored)
-            if is_deleted(tree, winning_rev(tree)):
+            # The listing goes by the name and the flag the adapter kept (allDocs).
+            name, deleted = self._kept(doc_id, tree)
+            if deleted:
                 continue
-            body = self._body(doc_id, self._winning_name(doc_id, tree))
+            body = self._body(doc_id, name)
             if body is not None and is_note_document(body):
                 result.append(doc_id)
         # By name: a spelled-out key would otherwise sort by its marker.

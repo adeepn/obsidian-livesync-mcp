@@ -230,6 +230,10 @@ try {
         }
       }
       const winner = merge.winningRev({rev_tree: tree});
+      // What allDocs answers for the document: the name the adapter kept and the
+      // deletion flag it kept beside it (encodeMetadata), neither read from the tree.
+      const listed = (await db.allDocs({keys: [id], include_docs: false})).rows[0];
+      const all = {rev: listed.value.rev, deleted: Boolean(listed.value.deleted)};
       let plain;
       try {
         const doc = await db.get(id);
@@ -248,7 +252,7 @@ try {
       }
       // Both adapters store a tree as JSON, where a position that is not finite becomes null.
       const unbounded = tree.some(root => root.pos === null || (typeof root.pos === 'number' && !Number.isFinite(root.pos)));
-      view.push({id, winner, unbounded, plain, ...(slots ? {slots} : {}),
+      view.push({id, winner, unbounded, all, plain, ...(slots ? {slots} : {}),
         deleted: merge.isDeleted({rev_tree: tree}, winner),
         leaves: merge.collectLeaves(tree).map(leaf => [leaf.rev, Boolean(leaf.opts.deleted)]),
         conflicts: merge.collectConflicts({rev_tree: tree}), read});
@@ -1042,6 +1046,15 @@ try {
     // first: a plain get serves one leaf, the tree names the other.
     ['nonfinite-hash-and-sibling', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[1e400,"a"]}}\n'
       + '{"_id":"n","_rev":"2-5","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[5]}}\n']],
+    // A number beyond every double beside a revision-deleted leaf whose hash is the string
+    // "null", in one batch. In the stored tree both are named 1-null: a plain get answers
+    // deleted, the listing keeps the first name and "not deleted", and a put without a
+    // revision, admitted by the flag kept beside the name, conflicts. The second state has
+    // the revision-deleted leaf's hash be the number itself.
+    ['nonfinite-hash-and-null-tombstone', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[1e400]}}\n'
+      + '{"_id":"n","_rev":"1-null","type":"plain","path":"n.md","children":[],"_deleted":true,"_revisions":{"start":1,"ids":["null"]}}\n']],
+    ['nonfinite-hash-and-infinity-tombstone', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[1e400]}}\n'
+      + '{"_id":"n","_rev":"1-y","type":"plain","path":"n.md","children":[],"_deleted":true,"_revisions":{"start":1,"ids":[1e400]}}\n']],
   ];
   for (let index = 0; index < permutations.length; index++) {
     NAMED.push(['perm' + index, permutations[index].map(record => [record])]);
@@ -1292,6 +1305,8 @@ try {
       ['nonfinite-hash-number', ',"_revisions":{"start":1,"ids":[1e400]}'],
       ['nonfinite-hash-supplied', ',"_rev_tree":[{"pos":1,"ids":[1e400,{"status":"available"},[]]}]'],
       ['nonfinite-hash-tombstone', ',"_rev":"1-d","_deleted":true,"_revisions":{"start":1,"ids":[1e400]}'],
+      ['nonfinite-hash-and-null-tombstone', ',"_revisions":{"start":1,"ids":[1e400]}}\n'
+        + '{"_id":"n.md","_rev":"1-null","type":"plain","path":"n.md","children":[],"_deleted":true,"_revisions":{"start":1,"ids":["null"]}'],
     ].map(([kind, tail]) => [kind, ['{"_id":"n.md","_rev":"1-x","type":"plain","path":"n.md","children":[]' + tail + '}\n']])),
   };
   // The platform atob, as the browser build of PouchDB uses it for attachment data.

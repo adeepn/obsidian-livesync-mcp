@@ -158,6 +158,9 @@ def assert_holds(store, observed):
     assert is_deleted(tree, winner) == observed.get("deleted", False)
     assert [list(leaf) for leaf in collect_leaves(tree)] == observed["leaves"]
     assert collect_conflicts(tree) == observed["conflicts"]
+    # What the adapter kept for the winner, its name and its deletion flag, is what
+    # allDocs answers; neither is read from the stored tree.
+    assert store._kept(doc_id, tree) == (observed["all"]["rev"], observed["all"]["deleted"])
     # A leaf's body is read as the IndexedDB adapter reads any body: its _rev
     # is decoded off the slot's key, and a leaf without a stored body keeps the
     # tree's name.
@@ -297,7 +300,9 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
     # since the hash is taken over JSON.stringify's spelling before storage. The
     # level core also stores a body by sequence and never decodes a revision off
     # a key, so it reads a revision that holds a colon where IDB cannot, and
-    # two documents never share a slot there.
+    # two documents never share a slot there. Over a revision-deleted leaf whose
+    # hash is the string "null" beside a live one whose hash is a number beyond
+    # every double, the level core's JSON names the live leaf deleted as well.
     assert [case["name"] for case in FIXTURE["cases"] if "level" in case] == [
         "level-ignored-kept-revision",
         "rev-colon", "rev-colon-then-child", "rev-colon-own-only", "rev-colon-hash-only",
@@ -320,9 +325,9 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
         "number-integer-overflow", "number-integer-overflow-short",
         "number-negative-integer-overflow-short", "number-negative-integer-overflow",
         "number-exponent-overflow", "number-negative-exponent-overflow", "number-nested-overflow",
-        "messy-45", "messy-50"]
+        "nonfinite-hash-and-null-tombstone", "messy-45", "messy-50"]
     # Every other case, refused files included: the unmodified memory adapter holds the same.
-    assert len(FIXTURE["cases"]) == 624
+    assert len(FIXTURE["cases"]) == 626
     # A revision hash beyond every double. Its name is spelled while the batch runs; the tree
     # is stored as JSON, where the number is null, and the winner is named from the stored
     # tree afterwards. A raw get finds the body by the stored name, a read with the chain
@@ -334,7 +339,9 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
         "nonfinite-hash-supplied": ["1-null"],
         "nonfinite-hash-number-then-child": ["1-null", "2-y"],
         "nonfinite-hash-array-then-child": ["1-", "2-y"],
-        "nonfinite-hash-and-sibling": ["2-5"]}
+        "nonfinite-hash-and-sibling": ["2-5"],
+        "nonfinite-hash-and-null-tombstone": ["1-null"],
+        "nonfinite-hash-and-infinity-tombstone": ["1-null"]}
     assert held["nonfinite-hash-array"][0]["plain"] == {"id": "n", "rev": "1-Infinity", "deleted": False}
     assert held["nonfinite-hash-array"][0]["read"] == {"error": "invalid rev tree"}
     assert held["nonfinite-hash-supplied"][0]["plain"] == {"error": "missing"}
@@ -347,6 +354,26 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
     tombstone = next(entry for entry in FIXTURE["writes"] if entry["name"] == "nonfinite-hash-tombstone")["idb"]["write"]
     assert tombstone["base"] == {"id": "n.md", "rev": "1-Infinity"}
     assert (tombstone["value"]["ancestors"], tombstone["value"]["conflicts"]) == (["Infinity"], [])
+    # A number beyond every double beside a revision-deleted leaf whose hash is the string
+    # "null": both leaves are named 1-null in the stored tree. A plain get answers deleted; the
+    # listing keeps the first name with "not deleted", the flag the adapter kept in memory; a
+    # write that names no revision is not one over a deleted document for that flag, has no
+    # revision to descend from and conflicts (IDB). Both leaves beyond every double, one of
+    # them deleted: the merge keeps one leaf, not deleted.
+    both = held["nonfinite-hash-and-infinity-tombstone"][0]
+    assert (both["winner"], both["all"], both["plain"], both["leaves"], both["read"]) == (
+        "1-null", {"rev": "1-Infinity", "deleted": False}, {"id": "n", "rev": "1-Infinity", "deleted": False},
+        [["1-null", False]], {"error": "invalid rev tree"})
+    mixed = held["nonfinite-hash-and-null-tombstone"][0]
+    assert (mixed["winner"], mixed["deleted"], mixed["all"], mixed["plain"], mixed["leaves"]) == (
+        "1-null", True, {"rev": "1-Infinity", "deleted": False}, {"error": "deleted"},
+        [["1-null", False], ["1-null", True]])
+    mixed_write = next(entry for entry in FIXTURE["writes"]
+                       if entry["name"] == "nonfinite-hash-and-null-tombstone")["idb"]["write"]
+    assert mixed_write == {"base": None, "value": {"ok": False, "status": 409, "error": "conflict", "id": None,
+                                                   "written": None, "generation": None, "ancestors": None,
+                                                   "conflicts": None, "after": None, "replayed": None}}
+    assert (held["nonfinite-hash-and-sibling"][0]["all"]) == {"rev": "2-Infinity", "deleted": False}
     # Beside a numeric leaf of its position, in one batch: the winner is named in memory, where
     # Infinity is not below 5, and again from the stored tree, where null is below 5. A plain
     # get serves the leaf named first, and the tree names the other as the winner.
@@ -446,7 +473,7 @@ def test_fixture_receives_through_the_published_database():
         "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
         "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
         "nonfinite-hash-array", "nonfinite-hash-number", "nonfinite-hash-supplied",
-        "nonfinite-hash-tombstone"]
+        "nonfinite-hash-tombstone", "nonfinite-hash-and-null-tombstone"]
     for entry in FIXTURE["writes"]:
         for attempt in (*entry["idb"].values(), *entry["level"].values()):
             assert attempt["base"] is None or set(attempt["base"]) == {"id", "rev"}
@@ -507,12 +534,16 @@ def test_fixture_receives_through_the_published_database():
             if (value := entry["idb"][op].get("value")) and value["ok"] and value["ids"]["hashed"]
             and value["ids"]["uuid4"]] == [("absent", "write")]
     # Both adapters agree on every starting state but where the IDB adapter decodes the
-    # revision off the slot's key and the level core does not, and where the database
-    # throws: IDB answers with an error, the level core never answers.
+    # revision off the slot's key and the level core does not, where the database throws:
+    # IDB answers with an error, the level core never answers, and where a revision-deleted
+    # leaf whose hash is the string "null" lies beside a live one whose hash is a number
+    # beyond every double: the level core keeps a body as JSON, its raw get hands the base
+    # and the write goes over it, where IDB's conflicts.
     assert [entry["name"] for entry in FIXTURE["writes"] if entry["idb"] != entry["level"]] == [
         "colon-revision", "slot-collision", "slot-collision-deep", "slot-collision-named-tombstone",
         "slot-collision-tombstone", "exponent-tombstone", "exponent-tombstone-chain",
-        "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid"]
+        "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
+        "nonfinite-hash-and-null-tombstone"]
     assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
             if entry["idb"][op].get("value") and entry["idb"][op]["value"]["status"] == 500
             and entry["level"][op].get("unsettled") is True] == [
@@ -689,7 +720,10 @@ UNWRITABLE = {"colon-revision": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_
               "double-limit": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
-              "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE}
+              "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
+              # The stored tree names the winner deleted, the flag kept beside the name does
+              # not: a device answers the write, which names no revision, with a conflict.
+              "nonfinite-hash-and-null-tombstone": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
