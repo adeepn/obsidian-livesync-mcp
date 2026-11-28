@@ -23,10 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   device committed before refusing: the chunk batch, and the other records
   of a batch with one refused member. Three inputs a device accepts are
   refused as well because what it then holds depends on its engine, adapter
-  or build: a revision position or hash that converts to a number that is
-  not finite (any other number of a body is held, as `Infinity`), a chain
-  without an element, and a supplied `_rev_tree` or attachment that is not
-  well-formed.
+  or build: a revision position that converts to a number that is not
+  finite (every other number is held as it arrives, a revision hash's
+  included), a chain without an element, and a supplied `_rev_tree` or
+  attachment that is not well-formed.
 - Receive compact chunk records as the chunk documents a device's decoder
   makes of them: a chunk the state holds is kept as it is, two records for
   one chunk in a file refuse the file after the first is written. A chunk is
@@ -94,6 +94,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the stored tree, a later record merges into it, and a read with the
   chain is refused as a device fails it. A revision position beyond every
   double is still refused: over such a root pouchdb-merge throws.
+- Keep, beside that name, the flag that says whether the winning revision
+  is deleted, as the adapter keeps it, and go by it where a device does: the
+  listing (`allDocs`) and the admission of a write that names no revision
+  (`updateDoc`); a plain `get` reads deletion from the stored tree. Where
+  a number beyond every double beside a revision-deleted leaf whose hash is
+  the string `null` gives two leaves one name in that tree, a device's
+  `get` answers deleted, its listing still names the note and a write that
+  names no revision conflicts; the peer lists the note and refuses the
+  write. State written by builds of this change before the flag was kept
+  beside the name is set aside and rebuilt from the journal.
 - Stop at the first stored document of an ignore file's names in the S3
   journal backend, as the CouchDB backend does and as a device has one
   file. One that is deleted or cannot be read is an absent ignore file;

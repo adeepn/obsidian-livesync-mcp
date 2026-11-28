@@ -238,7 +238,7 @@ script unless stated otherwise. No command in this table uses real storage.
 | `node scripts/probe_ingested_blob_size.mjs "$PARITY_COMMON" "$PARITY_WHEELS" "$PARITY_WHEELS_TGZ" "$PARITY_ORACLE/ingested_blob_size_upstream.json"` | `ingested_blob_size_upstream.json`; native ingestion/reflection with in-memory host seams | `test_ingested_blob_size.py`, `test_settings_matrix.py` |
 | `node scripts/probe_journal_checkpoints.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/journal-checkpoints.json"` | Scratch-only probe, no committed fixture; source hashes, native checkpoint assertions | Built-in assertions; `test_storage_journal.py` covers peer lifecycle |
 | `node scripts/probe_size_admission.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/size-admission.json"` | Scratch-only probe, no committed fixture; native rename/Blob-size assertions | Built-in assertions; `test_size_policy.py` covers peer admission |
-| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 624 cases received as 1212 journal files (416 named, 208 random), the device's view after every file, the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's write and delete paths over forty-four states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
+| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 626 cases received as 1214 journal files (418 named, 208 random), the device's view after every file (the name and deletion flag its listing goes by included), the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's write and delete paths over forty-five states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
 
 Coercion fixtures have distinct embedded recipe modes. Set only the named mode(s)
 for each invocation; do not inherit other `*_EDGES` variables:
@@ -400,13 +400,13 @@ published database:
   number beyond every double is `null` and IDB keeps it. The level core also
   stores a body by sequence and never decodes a revision off a key, so it
   reads a revision that holds a colon where IDB cannot. The corpus holds
-  fifty-one such cases (`level-ignored-kept-revision`; the eight `rev-*`
+  fifty-two such cases (`level-ignored-kept-revision`; the eight `rev-*`
   cases of a revision that holds a colon and the twenty-six `slot-collision*`
   cases of two documents whose id and revision spell one slot, seven of them
   records of two documents in one batch; `attachment-mapping-accumulates` and
   `attachment-compaction-order`, where it drops an attachment the IDB adapter still maps;
-  `messy-45`,
-  `messy-50`; the seven `number-*` cases of such a number in a note's body and
+  `nonfinite-hash-and-null-tombstone`,
+  `messy-45`, `messy-50`; the seven `number-*` cases of such a number in a note's body and
   the five `chunk-nonfinite-hash*` cases of one in a chunk body); in every
   other case both adapters hold the same, compared in key order. A file fails at
   `metadata-selection` when the plugin's own selection of the metadata batch
@@ -416,7 +416,7 @@ published database:
   state that leads there.
 
 The corpus is seeded and deterministic (the generator builds it twice and
-compares the bytes): 624 cases as 1212 files — 416 named cases for every
+compares the bytes): 626 cases as 1214 files — 418 named cases for every
 refusal and corner, the hostile trees of three review rounds, all 24 orders of
 a branched tree as separate files and as one batch, histories around the
 revision limit, full-JSON and compact chunk documents (a held chunk, two
@@ -435,10 +435,12 @@ and repeated arrivals, both deletion flags, malformed revision strings and
 non-string hashes, 40 of them over starts and hashes from the number pools.
 After every file, applied or refused, the fixture records for each document of
 the file, compact chunk records included, the winning revision, its deleted
-state, the leaves in `collectLeaves` order, the conflicts, the chain and body
-`get` returns (a double JSON cannot carry keeps its JavaScript spelling),
-whether the tree holds a position that is not finite, and whether the file
-applied or which stage failed. Two cases record which revision of the tree still has a body
+state, what `allDocs` names the document by and whether it marks it deleted
+(the name and flag the adapter kept), the leaves in `collectLeaves` order, the
+conflicts, the chain and body `get` returns (a double JSON cannot carry keeps
+its JavaScript spelling), whether the tree holds a position that is not
+finite, and whether the file applied or which stage failed. Two cases record
+which revision of the tree still has a body
 (`slots`): a merge stems a revision away from one path while a shorter path keeps
 it, and the adapter compacts only what no path keeps. It also holds 27 inputs a device accepts into an
 engine-dependent tree or record, which the peer refuses (see
@@ -447,7 +449,7 @@ engine-dependent tree or record, which the peer refuses (see
 under Node's engine (each code point `Number` trims, alone and around a number;
 numeric spellings; digit strings of 300 to 5,000 digits; random strings over
 the characters that can matter) and the result of the plugin's own write and
-delete paths over forty-four starting states (a raw `get` supplies `_rev`, then
+delete paths over forty-five starting states (a raw `get` supplies `_rev`, then
 `put(newDoc, {force: true})`; a deletion puts the object that `get` returned;
 core turns a forced put into an explicit revision with a random id, so the
 base `get` returned, the generation the put named and the chain the plugin then
