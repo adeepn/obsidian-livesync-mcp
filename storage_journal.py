@@ -1495,12 +1495,17 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         content = None
         for candidate in candidates:
             doc_id = self._path2id(store, candidate)
+            # The first document that is stored under one of the names is the ignore
+            # file, as a device has one file and as the CouchDB backend reads one.
+            # One that is deleted or cannot be read is an absent ignore file: rules
+            # stored under the other name, by a release before the prefix, stay out.
+            if store._tree(doc_id) is None:
+                continue
             try:
                 content = store.read_ignore_file(doc_id)
             except ValueError:
                 content = None
-            if content is not None:
-                break
+            break
         if content is None:
             return None
         _, text, data, is_text = content
