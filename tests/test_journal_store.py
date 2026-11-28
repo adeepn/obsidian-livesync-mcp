@@ -1740,6 +1740,34 @@ class TestStoredTree:
         assert store.raw_get("n.md")["_rev"] == "2-b"
         assert store.note_ids() == ["n.md"]
 
+    @pytest.mark.parametrize("depth", [500, 5000])
+    def test_the_projection_keeps_a_stack_of_its_own(self, depth):
+        # A hash is nested as deep as the decoder's budget admits. A recursive copy
+        # failed on Python 3.11 at 500 levels and on Python 3.13 at 5000, inside
+        # the transaction that stores the tree.
+        nested = [float("inf")]
+        for _ in range(depth):
+            nested = [nested]
+        copy = persisted_tree([[1.0, [nested, {}, []]]])
+        node = copy[0][1][0]
+        for _ in range(depth + 1):
+            node = node[0]
+        assert node is None and copy[0][1][0] is not nested
+
+    def test_a_deep_hash_is_stored_and_named(self, store):
+        nested = [float("inf")]
+        for _ in range(500):
+            nested = [nested]
+        store.apply_journal(JOURNAL_1, {}, [revision("1-x", [nested], type="plain", path="n.md", children=[])])
+        # An array's string is its elements': the name carries no bracket.
+        assert store.raw_get("n.md")["_rev"] == "1-Infinity"
+        stored = json.loads(store._conn.execute(
+            "SELECT tree FROM rev_trees WHERE doc_id = ?", (_db_key("n.md"),)).fetchone()[0])
+        node = stored[0][1][0]
+        for _ in range(501):
+            node = node[0]
+        assert node is None
+
     def test_the_projection_is_json_s(self):
         assert persisted_tree([[0.0, ["a", {}, []]]]) == [[0.0, ["a", {}, []]]]
         assert persisted_tree([["x", [float("nan"), {}, []]]]) == [["x", [None, {}, []]]]

@@ -503,17 +503,42 @@ def _identifier(ids, index):
 def persisted_tree(tree: list):
     """The tree as both adapters store it and read it back: a JSON document,
     where a number that is not finite is ``null``. (A negative zero is left
-    as it is: nothing a device does tells it from a zero.) The name a device
+    as it is: nothing a device does tell it from a zero.) The name a device
     spells for a revision is spelled before, of the tree as it is in memory
     (:func:`winning_rev`), and stays spelled in the adapter's metadata.
+
+    The copy is made over a stack of its own, as every walk here is: a hash
+    is nested as deep as the decoder's budget admits, and on a Python whose
+    call stack is smaller than that budget a recursive copy fails inside
+    the transaction that stores the tree.
     """
-    if isinstance(tree, list):
-        return [persisted_tree(item) for item in tree]
-    if isinstance(tree, dict):
-        return {key: persisted_tree(value) for key, value in tree.items()}
-    if isinstance(tree, float):
-        return tree if math.isfinite(tree) else None
-    return tree
+    if not isinstance(tree, list):
+        return tree
+    copy: list = []
+    # A container being copied, its copy, its keys (``None`` for a list) and
+    # the index of the next item.
+    stack = [(tree, copy, None, 0)]
+    while stack:
+        source, target, keys, index = stack[-1]
+        if index == len(source):
+            stack.pop()
+            continue
+        stack[-1] = (source, target, keys, index + 1)
+        key = index if keys is None else keys[index]
+        item = source[key]
+        if isinstance(item, list):
+            child: list = []
+            stack.append((item, child, None, 0))
+        elif isinstance(item, dict):
+            child = {}
+            stack.append((item, child, list(item), 0))
+        else:
+            child = item if not isinstance(item, float) or math.isfinite(item) else None
+        if keys is None:
+            target.append(child)
+        else:
+            target[key] = child
+    return copy
 
 
 def _supplied_tree(value) -> list:
