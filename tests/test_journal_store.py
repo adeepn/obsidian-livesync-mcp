@@ -232,24 +232,28 @@ class TestNumberConversion:
         assert store._tree("h:own") is not None and store._tree("n.md") is None
         assert not store.processed(JOURNAL_1)
 
-    def test_a_negative_position_is_held_and_cannot_be_read(self, store):
+    def test_a_negative_position_is_held_and_read_by_its_name(self, store):
         # A device keeps the start it was given in the revision and the converted
         # one in the tree; core get splits "-2-x" at every hyphen and looks for
-        # the hash "2", which no tree names.
+        # the hash "2", which no tree names, so a read with the chain fails. The
+        # plugin's path read asks for none: the body by the name kept for it.
         store.apply_journal(JOURNAL_1, {}, [{"_id": "n.md", "_rev": "1-x", "type": "plain", "path": "n.md",
                                              "children": [], "_revisions": {"start": "-2", "ids": ["x"]}}])
         assert store._tree("n.md") == [[-2.0, ["x", {"status": "available"}, []]]]
         assert leaf_revs(store.leaves("n.md")) == ["-2-x"]
-        with pytest.raises(journal_store.NoteDecodeError):
-            store.winner("n.md")
+        assert store.winner("n.md")["_rev"] == "-2-x"
+        with pytest.raises(ValueError):
+            store.revision_chain("n.md", "-2-x")
 
     def test_a_hash_with_a_hyphen_is_named_by_its_first_part(self, store):
         # The record's own _rev is valid; the tree's leaf is named "1-a-b".
         store.apply_journal(JOURNAL_1, {}, [{"_id": "n.md", "_rev": "1-a", "type": "plain",
                                              "_revisions": {"start": 1, "ids": ["a-b"]}}])
         assert leaf_revs(store.leaves("n.md")) == ["1-a-b"]
-        with pytest.raises(journal_store.NoteDecodeError):
-            store.winner("n.md")
+        # The plugin's path read asks for no chain: the body by the name kept for it.
+        assert store.winner("n.md")["_rev"] == "1-a-b"
+        with pytest.raises(ValueError):
+            store.revision_chain("n.md", "1-a-b")
         # The revision of a child is "2-c"; its hash "c" is named.
         store.apply_journal(JOURNAL_2, {}, [{"_id": "n.md", "_rev": "2-c", "type": "plain",
                                              "_revisions": {"start": 2, "ids": ["c", "a-b"]}}])
@@ -371,7 +375,8 @@ class TestDeepRecords:
     def test_a_deep_hash_keeps_the_chunk_batch_and_names_its_revision_as_the_engine_does(self, tmp_path):
         # The hash is an array nested 505 deep: its string is "x". The chunk
         # before it is held, as a device holds it; the tree names the array,
-        # not the string, so the note is not served, as a device's get fails.
+        # not the string, so a read with the chain fails, where the plugin's
+        # path read serves the note by the name kept for it.
         chunk = {"_id": "h:abc", "_rev": "", "type": "leaf", "data": "x"}
         metadata = {"_id": "n.md", "_rev": "1-a", "type": "plain", "path": "n.md", "children": [],
                     "_revisions": {"start": 1, "ids": [nested(505)]}}
@@ -381,8 +386,7 @@ class TestDeepRecords:
             store.apply_journal("deep", journal.chunks, journal.docs, records=journal.records)
             assert store.winner("h:abc")["data"] == "x"
             assert [leaf["_rev"] for leaf in store.leaves("n.md")] == ["1-x"]
-            with pytest.raises(ValueError, match="does not name"):
-                store.winner("n.md")
+            assert store.winner("n.md")["_rev"] == "1-x"
             assert store.processed("deep")
         finally:
             store.close()
@@ -805,9 +809,11 @@ class TestDeviceQuirks:
         # object as a hash equals only itself, so naming one names no ancestor.
         store.apply_journal(JOURNAL_2, {}, [revision("1-aaa", [{}]), revision("2-bbb", [[1], {}])])
         assert leaf_revs(store.leaves("n.md")) == ["2-1", "1-[object Object]"]
-        # Neither names its revision by string: a device's get fails on both.
-        with pytest.raises(ValueError, match="does not name"):
-            store.winner("n.md")
+        # Neither names its revision by string, so a read with the chain fails on
+        # both; the plugin's path read asks for none and serves the winner.
+        assert store.winner("n.md")["_rev"] == "2-1"
+        with pytest.raises(ValueError):
+            store.revision_chain("n.md", "2-1")
 
 
 class TestForcedPut:
@@ -1688,9 +1694,11 @@ class TestStoredTree:
         assert _db_unkey(stored[1]) == "1-Infinity"
         assert winning_rev(store._tree("n.md")) == "1-null"
         assert store.raw_get("n.md")["_rev"] == "1-Infinity"
-        # A device's get with the chain cannot name the revision in the stored tree.
-        with pytest.raises(ValueError, match="does not name"):
-            store.winner("n.md")
+        # The plugin's path read gives the body by that name; a device's get with the
+        # chain cannot name the revision in the stored tree.
+        assert store.winner("n.md")["_rev"] == "1-Infinity"
+        with pytest.raises(ValueError):
+            store.revision_chain("n.md", "1-Infinity")
         assert [leaf["_rev"] for leaf in store.leaves("n.md")] == ["1-null"]
         assert store.note_ids() == ["n.md"]
 
@@ -1719,10 +1727,11 @@ class TestStoredTree:
         receive(store, JOURNAL_1, '{"_id":"n.md","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[1e400,"a"]}}\n'
                 + '{"_id":"n.md","_rev":"2-5","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":[5]}}\n')
         assert store.raw_get("n.md")["_rev"] == "2-Infinity"
+        assert store.winner("n.md")["_rev"] == "2-Infinity"
         assert winning_rev(store._tree("n.md")) == "2-5"
         assert [leaf["_rev"] for leaf in store.conflicts("n.md")] == ["2-null"]
-        with pytest.raises(ValueError, match="does not name"):
-            store.winner("n.md")
+        with pytest.raises(ValueError):
+            store.revision_chain("n.md", "2-Infinity")
 
     def test_two_records_of_one_file_merge_in_memory(self, store):
         # The records of one batch are merged into the tree as it is in memory,
@@ -1798,7 +1807,11 @@ class TestKeptFlag:
         assert winning_rev(tree) == "1-null"
         assert store._kept("n.md", tree) == ("1-Infinity", False)
         assert store.raw_get("n.md") is None
-        assert store.winner("n.md")["_deleted"] is True
+        # A plain get answers deleted; the plugin's path read then takes the body
+        # stored under the kept name, which is live.
+        assert store.winner("n.md")["_rev"] == "1-Infinity"
+        assert "_deleted" not in store.winner("n.md")
+        assert store.read_note("n.md")[1] == ""
         assert store.note_ids() == ["n.md"]
         # A device answers a write that names no revision with a conflict: the
         # adapter's flag says "not deleted", so the put is not one over a deleted

@@ -886,40 +886,40 @@ class JournalStore:
     # -- Revision trees ------------------------------------------------------
 
     def winner(self, doc_id: str) -> dict | None:
-        """The body of the winning revision for ``doc_id``, or ``None``.
+        """The document the plugin's path read returns for ``doc_id``, or
+        ``None`` where that read answers missing.
 
-        The body carries ``_deleted`` exactly when the tree marks the winner
-        revision-deleted, and its attachments as stubs, as a device serves a
+        The read is ``getDBEntryMeta`` over a path with deleted documents
+        included (``fetchEntryMeta``, ``fetchEntry``,
+        ServiceDatabaseFileAccessBase.ts:611-622): a plain ``get`` and, where
+        that answers deleted or missing, the revision the keyed listing names,
+        read by name (EntryManagerImpls.ts:403-434). Both give the body stored
+        under the name the adapter kept, and both mark it ``_deleted`` as core
+        does, when the stored tree names that revision deleted; a body keeps
+        the flag it was stored with, which over a shared slot is another
+        document's. No chain is asked for: the read asks for none, where a
+        ``get`` with the chain fails on a revision the tree does not name by
+        string.
+
+        The body carries its attachments as stubs, as a device serves a
         document; LiveSync's ``deleted`` flag stays as stored. ``None`` when
-        no body is stored under the winning revision's name, as a device's
-        ``get`` reports it missing. A revision-deleted winner carries
-        ``_deleted``; a live winner's body keeps the flag it was stored with,
-        which over a shared slot is another document's. Raises
-        :class:`NoteDecodeError` when a body is stored but the tree does not
-        name the revision it spells, the one the IndexedDB adapter read off
-        the slot's key: a device's ``get`` with ``revs: true`` fails on such
-        a revision, so it is not served here under any name.
+        no document is stored under the kept name.
         """
         tree = self._tree(doc_id)
         if tree is None:
             return None
-        # The name is the one the adapter stored; the deletion state is read
-        # from the stored tree, as a device's get reads it.
-        rev = self._kept(doc_id, tree)[0]
-        body = self._body(doc_id, rev)
+        name = self._kept(doc_id, tree)[0]
+        body = self._body(doc_id, name)
         if body is None:
-            # A device's get looks the winning revision up by name and reports
-            # it missing before it reads the tree.
             logger.warning('journal state lacks the body of a winning revision')
             return None
-        if is_deleted(tree, winning_rev(tree)):
-            # A device's get answers "deleted" from the tree before it reads
-            # the body's revision.
-            return _served(body, True)
-        # The body's revision is the one the IndexedDB adapter read off the
-        # slot's key; the chain is looked up for it, as a device's get does.
-        _require_named_revision(tree, body["_rev"], _display_path(body, doc_id))
-        return _served(body, False)
+        if is_deleted(tree, winning_rev(tree)) and body["_rev"] != name:
+            # A plain get answers deleted, so the read goes on to the revision the
+            # keyed listing names, reads that by name and takes it only where the
+            # slot's key decodes back to the name it asked for. A name that holds a
+            # colon does not (decodeDoc: the key is cut at its last colon).
+            return None
+        return _served(body, _js_truthy(body.get("_deleted")) or is_deleted(tree, body["_rev"]))
 
     def raw_get(self, doc_id: str) -> dict | None:
         """The body a raw ``get`` returns, which the plugin reads the base of
@@ -1274,19 +1274,9 @@ def _named(tree, rev: object) -> bool:
     return True
 
 
-def _require_named_revision(tree, rev: object, path: str) -> None:
-    """A device reports no chain for a revision its tree does not name by string
-    (pouchdb-core ``get`` fails with ``invalid rev tree``); such a note is
-    corrupt for it and is not served here either."""
-    if not _named(tree, rev):
-        raise NoteDecodeError(PublicDiagnostic(
-            DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
-            paths=(DiagnosticPath(path, remote=True),)))
-
-
 def _served(body: dict, deleted: bool) -> dict:
-    """A stored body as a device serves a winner: deletion stamped from the
-    tree, attachments stubs."""
+    """A stored body as a device serves a document: deletion stamped where
+    the read finds it, attachments stubs."""
     return _with_stubs(_mark_deletion(body, deleted))
 
 
@@ -1305,11 +1295,10 @@ def _with_stubs(body: dict) -> dict:
 
 
 def _mark_deletion(body: dict, deleted: bool) -> dict:
-    """Stamp a winner's deletion as a device answers it: from the tree for a
-    revision-deleted winner, whose raw ``get`` reports it missing before any
-    body is read. A live winner's body keeps the flag it was stored with: the
-    plugin reads ``_deleted`` off the body (`EntryManagerImpls.ts:435-436`),
-    and over a shared slot that is another document's."""
+    """Stamp deletion as the plugin's path read finds it
+    (`EntryManagerImpls.ts:435-436`): on the body's own flag, or where the
+    stored tree names the body's revision deleted. A live body keeps the flag
+    it was stored with, which over a shared slot is another document's."""
     body = dict(body)
     if deleted:
         body["_deleted"] = True

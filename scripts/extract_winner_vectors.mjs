@@ -122,6 +122,31 @@ try {
     if (source !== git('show', `${pin}:src/${name}`)) throw Error(`Modified upstream source: ${name}`);
     return source;
   };
+  // The plugin's own path read of a document: getDBEntryMetaByPath with deleted documents
+  // included, as its fetchEntryMeta and fetchEntry call it
+  // (ServiceDatabaseFileAccessBase.ts:611-622). A plain get; where that answers deleted or
+  // missing, the revision the keyed listing names, read by name. Its source is evaluated like
+  // the decoder's, in a context holding what it uses: the path identity, the read scope and
+  // the file filter, which stands here for a document a tool has already selected
+  // (isErrorOfMissingDoc is utils_couchdb.ts:15-17).
+  const entries = pinned('managers/EntryManager/EntryManagerImpls.ts');
+  const readerContext = vm.createContext({
+    isTargetFile: () => true, readFromDatabase: (_, read) => read(),
+    isErrorOfMissingDoc: error => error.status == 404,
+    ContentReadError: class extends Error {}, Logger: () => {}});
+  vm.runInContext(stripTypeScriptTypes(entries.slice(
+    entries.indexOf('export async function getDBEntryMetaByPath('), entries.indexOf('export function isLegacyNote'))
+    .replace('export ', '')), readerContext);
+  const readEntryMetaOf = async (db, id) => {
+    const host = {services: {path: {path2id: async name => name}}};
+    try {
+      const meta = await readerContext.getDBEntryMetaByPath(host, {localDatabase: db}, id, undefined, true);
+      return meta === false ? false
+        : {id: meta._id, rev: meta._rev, deleted: Boolean(meta.deleted), type: meta.type, children: meta.children};
+    } catch (error) {
+      return {threw: error.message ?? String(error)};
+    }
+  };
   const decoderContext = vm.createContext({Uint8Array, TextEncoder, TextDecoder});
   const evaluate = source => vm.runInContext(
     stripTypeScriptTypes(source.replace(/^import .*;\n/gm, '').replace(/export /g, '')), decoderContext);
@@ -202,6 +227,12 @@ try {
     : value && typeof value === 'object'
       ? Object.fromEntries(Object.keys(value).map(key => [key, unprintable(value[key])])) : value;
 
+  // A document without its chain and its conflicts, as JSON can carry it.
+  const bodyOf = doc => {
+    const body = {};
+    for (const key of Object.keys(doc).sort()) if (key !== '_revisions' && key !== '_conflicts') body[key] = unprintable(doc[key]);
+    return body;
+  };
   // What a device holds for every document of the case after one file,
   // applied or refused.
   async function observe(db, ids, bodies) {
@@ -234,6 +265,16 @@ try {
       // deletion flag it kept beside it (encodeMetadata), neither read from the tree.
       const listed = (await db.allDocs({keys: [id], include_docs: false})).rows[0];
       const all = {rev: listed.value.rev, deleted: Boolean(listed.value.deleted)};
+      // What the plugin's path read answers, and the document it ends at: the body stored
+      // under the name the listing gives, read by that name.
+      const service = await readEntryMetaOf(db, id);
+      let served;
+      try {
+        const doc = await db.get(id, {rev: all.rev});
+        served = {rev: doc._rev, body: bodyOf(doc)};
+      } catch (error) {
+        served = {error: error.reason ?? error.message};
+      }
       let plain;
       try {
         const doc = await db.get(id);
@@ -244,15 +285,13 @@ try {
       let read;
       try {
         const doc = await db.get(id, {revs: true, conflicts: true});
-        const body = {};
-        for (const key of Object.keys(doc).sort()) if (key !== '_revisions' && key !== '_conflicts') body[key] = unprintable(doc[key]);
-        read = {rev: doc._rev, revisions: doc._revisions, conflicts: doc._conflicts ?? [], body};
+        read = {rev: doc._rev, revisions: doc._revisions, conflicts: doc._conflicts ?? [], body: bodyOf(doc)};
       } catch (error) {
         read = {error: error.reason ?? error.message};
       }
       // Both adapters store a tree as JSON, where a position that is not finite becomes null.
       const unbounded = tree.some(root => root.pos === null || (typeof root.pos === 'number' && !Number.isFinite(root.pos)));
-      view.push({id, winner, unbounded, all, plain, ...(slots ? {slots} : {}),
+      view.push({id, winner, unbounded, all, service, served, plain, ...(slots ? {slots} : {}),
         deleted: merge.isDeleted({rev_tree: tree}, winner),
         leaves: merge.collectLeaves(tree).map(leaf => [leaf.rev, Boolean(leaf.opts.deleted)]),
         conflicts: merge.collectConflicts({rev_tree: tree}), read});

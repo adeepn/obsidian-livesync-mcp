@@ -34,7 +34,7 @@ import pytest
 from diagnostic_codes import DiagnosticCode
 from journal_codec import deflate_journal, inflate_journal, parse_journal, serialize_journal
 from revision_tree import _JS_WHITESPACE, _decode_base64, _parse_int, _string_number
-from journal_store import JournalStore, _db_key
+from journal_store import JournalStore, _db_key, _js_truthy
 from livesync_format import PATH_IDENTITY_LEGACY, chunk_id_for, path2id
 from revision_tree import REVS_LIMIT, RecordRefused, collect_conflicts, collect_leaves, is_deleted, winning_rev
 from storage_base import NoteNotFound, StorageError
@@ -141,6 +141,17 @@ def replay(store, index, records):
     store.apply_journal(file_name(index), journal.chunks, journal.docs, records=journal.records)
 
 
+def path_readable(doc):
+    """Whether the plugin's path read returns a document for this body
+    (getDBEntryMetaByPath): nothing for a leaf or a type it does not know."""
+    kind = doc.get("type")
+    return not _js_truthy(kind) or kind in ("notes", "newnote", "plain")
+
+
+def without_flag(doc):
+    return {key: value for key, value in doc.items() if key != "_deleted"}
+
+
 def assert_holds(store, observed):
     """The store's tree and bodies equal one observation of the device."""
     doc_id = observed["id"]
@@ -194,26 +205,25 @@ def assert_holds(store, observed):
     # compacts only what no path keeps.
     for rev, present in observed.get("slots", {}).items():
         assert (store._body(doc_id, rev) is not None) == present, (doc_id, rev)
-    try:
-        body = store.winner(doc_id)
-    except ValueError:
-        body = REFUSED
+    # The plugin's own path read of the document, executed as pinned: the body stored
+    # under the name the listing gives, read by that name, its deletion from its own
+    # flags and from the stored tree over that revision. It asks for no chain.
+    body = store.winner(doc_id)
+    service, served = observed["service"], observed["served"]
+    if service is False:
+        assert body is None or not path_readable(body), (doc_id, body)
+    else:
+        assert body is not None and path_readable(body), doc_id
+        assert (body["_id"], body["_rev"]) == (service["id"], service["rev"]), doc_id
+        assert (_js_truthy(body.get("_deleted")) or _js_truthy(body.get("deleted"))) is service["deleted"], doc_id
+        assert without_flag(as_doubles(body)) == without_flag(as_doubles(served["body"])), doc_id
+    # A get with the chain, where the tree names the revision: the same document, with
+    # the chain the device reports for it.
     read = observed["read"]
     if "rev" in read:
-        # A device stamps _deleted on a read from the tree; the store does the same.
-        def without_flag(doc):
-            return {key: value for key, value in doc.items() if key != "_deleted"}
-
         assert body is not None and without_flag(as_doubles(body)) == without_flag(as_doubles(read["body"]))
         assert (body["_rev"], body["_id"]) == (read["rev"], read["body"]["_id"])
         assert store.revision_chain(doc_id, body["_rev"]) == read["revisions"]
-    elif read["error"] in ("deleted", "missing"):
-        # What the device cannot read is not served here under another name.
-        assert body is None or body is REFUSED or body.get("_deleted") is True
-    else:
-        # The device cannot name the winning revision in its tree; the store
-        # refuses to serve such a note as corrupt, for the same reason.
-        assert body is REFUSED
 
 
 @pytest.mark.parametrize("name", [case["name"] for case in FIXTURE["cases"] if case["name"] not in ENGINE_DEFINED],
@@ -302,11 +312,15 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
     # a key, so it reads a revision that holds a colon where IDB cannot, and
     # two documents never share a slot there. Over a revision-deleted leaf whose
     # hash is the string "null" beside a live one whose hash is a number beyond
-    # every double, the level core's JSON names the live leaf deleted as well.
+    # every double, the level core's JSON names the live leaf deleted as well;
+    # over a revision-deleted winner whose name holds a colon, the plugin's path
+    # read takes the body the level core read back by that name, where the IDB
+    # adapter read a revision off the key that is not the name, and answers absent.
     assert [case["name"] for case in FIXTURE["cases"] if "level" in case] == [
         "level-ignored-kept-revision",
         "rev-colon", "rev-colon-then-child", "rev-colon-own-only", "rev-colon-hash-only",
-        "rev-double-colon", "rev-colon-only", "rev-two-colons", "rev-colon-logical-delete",
+        "rev-double-colon", "rev-colon-only", "rev-two-colons", "rev-colon-deleted",
+        "rev-colon-logical-delete",
         "slot-collision", "slot-collision-reverse", "slot-collision-two-files",
         "slot-collision-two-files-reverse", "slot-collision-replayed", "slot-collision-stemmed",
         "slot-collision-stemmed-reverse", "slot-collision-deep", "slot-collision-deep-reverse",
@@ -864,18 +878,22 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         await backend.close()
 
 
-async def test_a_note_two_leaves_name_alike_is_listed_and_not_read(tmp_path):
+async def test_a_note_two_leaves_name_alike_is_listed_and_read_as_the_plugin_reads_it(tmp_path):
     # The stored tree names the winner deleted, and the adapter kept the other leaf's
-    # name with "not deleted". A device's listing names the note by that name and its
-    # get answers deleted; the peer's listing follows the one and its reads the other.
+    # name with "not deleted". A plain get answers deleted; the plugin's path read then
+    # asks the keyed listing for the current revision and reads that one by name, which
+    # gives the live body. The peer lists it and reads it the same way; its writer's raw
+    # get still finds no base, and a write that names no revision conflicts on a device.
     entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == "nonfinite-hash-and-null-tombstone")
     assert (entry["idb"]["write"]["base"], entry["idb"]["write"]["value"]["status"]) == (None, 409)
     backend, _ = await seeded(entry, tmp_path)
     try:
         assert [(meta["path"], meta["rev"]) for meta in await backend.list_notes()] == [("n.md", "1-Infinity")]
-        with pytest.raises(NoteNotFound):
-            await backend.get_meta("n.md")
-        assert await backend.read_note("n.md") is None
+        note = await backend.read_note("n.md")
+        assert (note["rev"], note["text"]) == ("1-Infinity", "")
+        assert await backend.get_meta("n.md") == note["meta"]
+        assert await backend.read_text_note("n.md") is not None
+        assert backend._store.raw_get("n.md") is None
     finally:
         await backend.close()
 
@@ -1064,33 +1082,28 @@ async def test_new_revision_keeps_the_device_chain_limit(tmp_path):
         await backend.close()
 
 
-async def test_a_winner_the_tree_does_not_name_is_not_read_and_is_written_over_as_a_device_does(tmp_path):
-    # The revision "2-7" does not name the numeric hash 7, so a device's get
-    # with revs finds no path for it. No reader, list or scan may serve it, and
-    # what is copied or moved is read first. The plugin's writer does not read
-    # the tree: its raw get returns the body and its put makes the new revision
-    # a root above "7", after which the note is readable again, the old winner
-    # beside it as a conflict.
+async def test_a_winner_the_tree_does_not_name_is_read_as_the_plugin_reads_it_and_written_over_as_a_device_does(
+        tmp_path):
+    # The revision "2-7" does not name the numeric hash 7, so a device's get with
+    # revs finds no path for it. The plugin's path read asks for no chain: it gives
+    # the body by the kept name, and so do the peer's readers, its listing and its
+    # scans. The plugin's writer does not read the tree either: its raw get returns
+    # the body and its put makes the new revision a root above "7", the old winner
+    # staying beside it as a conflict.
     backend, storage = await write_backend(tmp_path)
     try:
         await backend.write_note("keep.md", "body", create=True)
         storage.put_calls.clear()
         backend._store.apply_journal("seed", {}, [
-            {"_id": "m.md", "_rev": "2-7", "type": "newnote", "path": "m.md", "children": [],
-             "data": "text", "_revisions": {"start": 2, "ids": [7, "a"]}}])
-        code = DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE
-        calls = [
-            backend.read_note("m.md"), backend.read_text_note("m.md"), backend.get_meta("m.md"),
-            backend.copy_note("m.md", "copy.md"), backend.rename_note("m.md", "moved.md"),
-        ]
-        for call in calls:
-            with pytest.raises(StorageError) as refused:
-                await call
-            assert refused.value.diagnostic.code is code
-        assert [meta["path"] for meta in await backend.list_notes()] == ["keep.md"]
+            {"_id": "m.md", "_rev": "2-7", "type": "notes", "path": "m.md", "data": "text",
+             "_revisions": {"start": 2, "ids": [7, "a"]}}])
+        note = await backend.read_note("m.md")
+        assert (note["rev"], note["text"]) == ("2-7", "text")
+        assert (await backend.read_text_note("m.md"))["text"] == "text"
+        assert await backend.get_meta("m.md") == note["meta"]
+        assert [meta["path"] for meta in await backend.list_notes()] == ["keep.md", "m.md"]
         scanned = [item async for item in backend.iterate_texts()]
-        assert [(meta["path"], text) for meta, text in scanned] == [("keep.md", "body")]
-        assert storage.put_calls == []
+        assert [(meta["path"], text) for meta, text in scanned] == [("keep.md", "body"), ("m.md", "text")]
         result = await backend.write_note("m.md", "new", create=True, overwrite=True)
         record = published_records(storage)[0]
         assert record["_revisions"]["ids"][1:] == ["7"] and record["_revisions"]["start"] == 3
@@ -1098,6 +1111,23 @@ async def test_a_winner_the_tree_does_not_name_is_not_read_and_is_written_over_a
         assert (await backend.read_note("m.md"))["text"] == "new"
         assert await backend.get_meta("m.md") == result
         assert [meta["path"] for meta in await backend.list_notes()] == ["keep.md", "m.md"]
+    finally:
+        await backend.close()
+
+
+async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_is(tmp_path):
+    # Copying and moving read the note first: by the plugin's path read, which asks
+    # for no chain, the revision "2-7" is served like any other.
+    backend, _ = await write_backend(tmp_path)
+    try:
+        backend._store.apply_journal("seed", {}, [
+            {"_id": "m.md", "_rev": "2-7", "type": "notes", "path": "m.md", "data": "text",
+             "_revisions": {"start": 2, "ids": [7, "a"]}}])
+        await backend.copy_note("m.md", "copy.md")
+        assert (await backend.read_note("copy.md"))["text"] == "text"
+        await backend.rename_note("m.md", "moved.md")
+        assert (await backend.read_note("moved.md"))["text"] == "text"
+        assert await backend.read_note("m.md") is None
     finally:
         await backend.close()
 
