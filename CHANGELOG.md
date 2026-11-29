@@ -118,10 +118,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Name the base of a write as a file save names it: the revision the
   plugin's path read gives, carried into the put. Over a note two leaves
   name alike the save publishes a child of the kept revision, where the
-  peer refused the write; over a revision tombstone the new revision is
-  named by a uuid, as a save's is, where the peer drew it as a hash. The
-  oracle executes the save over every starting state, beside the legacy
-  write a raw `get` bases.
+  peer refused the write; over a revision tombstone whose content reads
+  the new revision is named by a uuid, as a save's is, where the peer drew
+  it as a hash. The content of a deleted entry reads as the plugin reads
+  it, which decodes nothing. The oracle executes the save over every
+  starting state, beside the legacy write a raw `get` bases.
 - Stop at the first stored document of an ignore file's names in the S3
   journal backend, as the CouchDB backend does and as a device has one
   file. One that is deleted or cannot be read is an absent ignore file;

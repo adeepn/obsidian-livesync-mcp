@@ -81,7 +81,7 @@ decoder and selection functions and the published PouchDB 9.0.0 database to prod
 runs unmodified on a pinned IndexedDB implementation and is the reference; the
 unmodified memory adapter is run beside it as a cross-check. The fixture also records `Number` and `parseInt` of a corpus
 of strings and the characters `Number` trims, the plugin's own write and delete
-paths over forty-five starting states, four bases handed to the put directly and the platform's base64 decode. `tests/test_journal_winner.py`
+paths over forty-eight starting states, four bases handed to the put directly and the platform's base64 decode. `tests/test_journal_winner.py`
 holds the journal store to the same winner, listing, path read (the plugin's own,
 executed as pinned), leaves, conflicts, chain, stored bodies and file outcome after every
 file, applied or refused, every write and deletion to the
