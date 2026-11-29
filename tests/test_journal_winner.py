@@ -1521,3 +1521,53 @@ async def test_revision_deleted_chunk_is_missing_for_readers_and_writers(tmp_pat
             await backend.write_note("k.md", "discarded", create=True)
     finally:
         await backend.close()
+
+
+# -- A field beyond every double -----------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["x", "ctime"])
+@pytest.mark.parametrize("operation", ["save", "copy", "rename", "delete"])
+async def test_a_number_beyond_every_double_is_written_as_a_device_writes_it(tmp_path, operation, field):
+    # A field beyond every double is held as its record arrived, JSON.parse's Infinity,
+    # and written as a device writes it, JSON.stringify making it null: a deletion puts
+    # the stored object as it is with the flag set, and the journal has null for the
+    # number. Saving, copying, renaming and deleting such a note succeed; the record
+    # published carries null, and the peer's own state, fed from that record as any
+    # device's is, holds null. The answer is built from the published record too: a
+    # timestamp that was Infinity is null there and no longer fails it.
+    backend, storage = await write_backend(tmp_path)
+    try:
+        storage._objects[file_name(0)] = deflate_journal((
+            '{"_id":"n.md","_rev":"1-a","type":"plain","path":"n.md","children":[],"%s":1e400,'
+            '"_revisions":{"start":1,"ids":["a"]}}\n' % field).encode())
+        await backend.refresh(force=True)
+        assert backend._store.winner("n.md")[field] == math.inf
+        if operation == "save":
+            await backend.write_note("n.md", "new")
+            path = "n.md"
+        elif operation == "copy":
+            await backend.copy_note("n.md", "c.md")
+            path = "c.md"
+        elif operation == "rename":
+            await backend.rename_note("n.md", "r.md")
+            path = "r.md"
+        else:
+            await backend.delete_note("n.md")
+            path = "n.md"
+        name, blob = storage.put_calls[-1]
+        journal = parse_journal(inflate_journal(blob), name=name)
+        # A rename publishes the destination and the retired source together.
+        assert [doc.get(field, "absent") for doc in journal.docs] == [None] * len(journal.docs)
+        if operation == "delete":
+            assert await backend.read_note("n.md") is None
+            # The plugin's deleter marks the object by its type, as it read it.
+            assert _js_truthy(journal.docs[0].get("deleted")) or _js_truthy(journal.docs[0].get("_deleted"))
+        else:
+            note = await backend.read_note(path)
+            assert note["text"] is not None and backend._store.winner(path)[field] is None
+            if field == "ctime":
+                # A timestamp that was Infinity is null in the record, and 0 in the answer.
+                assert (await backend.get_meta(path))["ctime"] == 0
+    finally:
+        await backend.close()

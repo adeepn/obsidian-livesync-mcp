@@ -1,5 +1,6 @@
 """Device JSON and TextEncoder wire encodings at the audited upstream pin."""
 import json
+import math
 import re
 
 _SURROGATES = re.compile('[\ud800-\udfff]')
@@ -21,6 +22,30 @@ def json_stringify(value: object) -> str:
     """
     text = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     return escape_json_surrogates(text)
+
+
+def json_values(value):
+    """The value as a device's JSON carries it (``JSON.stringify``): a number that
+    is not finite is null. The walk keeps its own stack: a document nested as
+    deep as its decoder admits."""
+    def carried(item):
+        return None if isinstance(item, float) and not math.isfinite(item) else item
+
+    if not isinstance(value, (dict, list)):
+        return carried(value)
+    copy = {} if isinstance(value, dict) else [None] * len(value)
+    stack = [(value, copy)]
+    while stack:
+        source, target = stack.pop()
+        items = source.items() if isinstance(source, dict) else enumerate(source)
+        for key, item in items:
+            if isinstance(item, (dict, list)):
+                cloned = {} if isinstance(item, dict) else [None] * len(item)
+                target[key] = cloned
+                stack.append((item, cloned))
+            else:
+                target[key] = carried(item)
+    return copy
 
 
 def escape_json_surrogates(text: str) -> str:

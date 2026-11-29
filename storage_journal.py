@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from publication_notices import complete_publication, ingress_notices, split_notices
 
-from wire_encoding import text_encoder_string, surrogate_count
+from wire_encoding import json_values, text_encoder_string, surrogate_count
 
 from diagnostic_hygiene import (recommendation_fields, writer_diagnostic, diagnostic, settings_exception_diagnostic, PublicDiagnostic, setting_key,
     DiagnosticCode, assessment_fields, setting_value, fingerprint, cause_name)
@@ -1115,7 +1115,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
     def _publish(
         self, chunks: list[tuple[str, str]], docs: list[dict], *,
         attachment_data: bytes | None = None,
-    ) -> int:
+    ) -> tuple[int, list[dict]]:
         """Confirm the exact journal before any local mutation.
 
         No await separates the precondition, put, verification and apply:
@@ -1123,11 +1123,16 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         event loop. Success confirms publication, not eventual winner status.
         A failed verification leaves local state untouched. The remote object
         is never deleted; a later refresh may replay a published orphan.
-        Return the number of surrogate units replaced in emitted compact frames.
+        Return the number of surrogate units replaced in emitted compact frames
+        and the documents as published: an answer about a document is built
+        from what the journal holds, never from the caller's copy.
         """
         store = self._require_store("publish")
         published = False
         try:
+            # A device writes a document with JSON.stringify, where a number that is not
+            # finite is null; a stored body keeps what its record arrived with.
+            docs = [json_values(doc) for doc in docs]
             payload = serialize_journal(chunks, docs)
             if len(payload) > self.max_inflated_bytes:
                 raise ReplayBudgetExceeded("max_inflated_bytes", len(payload), self.max_inflated_bytes)
@@ -1232,7 +1237,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                 store.last_sent_key = name
                 store.compact_outbound(name)
             store.finish_bookkeeping(finish_send_tracking)
-            return replacements
+            return replacements, docs
         except (StorageError, ValueError, OSError, sqlite3.Error) as exc:
             if published:
                 raise OutcomeUnknown(getattr(exc, "diagnostic", None)) from exc
@@ -1359,8 +1364,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         body.update(_id=doc_id, path=canonical_path(path))
         # The revision the save names is carried into the plugin's put.
         body = self._next_revision(body, base, hashed=revisionless)
-        replacements = self._publish(chunks, [body], attachment_data=attachment_data)
-        result = self._meta_from_doc(body)
+        replacements, published = self._publish(chunks, [body], attachment_data=attachment_data)
+        result = self._meta_from_doc(published[0])
         if replacements:
             result["transport_replacements"] = replacements
         notices = split_notices(content, self._splitter.version)
@@ -1449,7 +1454,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                 ),
                 source,
             )
-            self._publish([], [body])
+            _, published = self._publish([], [body])
         else:
             body = self._copy_revision(source, new_path, overwrite)
             records = [body]
@@ -1462,8 +1467,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                 retired = self._retirement(self._require_store("move/copy"), path)
                 if retired is not None:
                     records.append(retired)
-            self._publish([], records)
-        return self._meta_from_doc(body)
+            _, published = self._publish([], records)
+        return self._meta_from_doc(published[0])
 
     def _retirement(self, store: JournalStore, path: str) -> dict | None:
         """The soft deletion of a renamed source over the object a raw get
@@ -1498,8 +1503,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         # Rename has a separate admission rule; deletes have no size gate.
         check_file_size(new_path, source.get('size', 0), self.sync_max_size_mb)
         body = self._copy_revision(source, new_path, overwrite)
-        self._publish([], [body])
-        return self._meta_from_doc(body)
+        _, published = self._publish([], [body])
+        return self._meta_from_doc(published[0])
 
     async def _read_selection_file(self, path):
         from livesync_format import selection_lookup_path

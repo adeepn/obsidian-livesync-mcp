@@ -558,6 +558,12 @@ MUTATIONS = {
         '        self._conn.execute("DELETE FROM text_verdicts WHERE doc_id IN (?, ?)",\n'
         '                           (_db_key(doc_id), _db_key(_decoded_name(_db_unkey(key))[0])))\n',
         '        self._conn.execute("DELETE FROM text_verdicts WHERE doc_id=?", (_db_key(doc_id),))\n'),
+    # A device writes a number that is not finite as JSON.stringify does: null.
+    'nonfinite-written-as-it-is-stored': ('storage_journal',
+        '            docs = [json_values(doc) for doc in docs]\n', '            pass\n'),
+    # The answer to a write is built from the document as published, not from the caller's copy.
+    'answer-built-from-the-callers-copy': ('storage_journal',
+        '        result = self._meta_from_doc(published[0])\n', '        result = self._meta_from_doc(body)\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),

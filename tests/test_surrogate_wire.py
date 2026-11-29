@@ -150,7 +150,8 @@ async def test_metadata_publication_preserves_surrogates(tmp_path):
     try:
         doc = {'_id': 'metadata.md', '_rev': '1-test', 'path': 'metadata.md',
                'type': 'plain', 'children': [], 'value': next(v for v in FIXTURE['vectors'] if v['name'] == 'metadata-start')['docs'][0]['value']}
-        assert backend._publish([], [doc]) == 0
+        replacements, published = backend._publish([], [doc])
+        assert (replacements, published) == (0, [doc])
         assert backend._store.winner('metadata.md')['value'] == doc['value']
     finally:
         await backend.close()
