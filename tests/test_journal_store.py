@@ -1864,8 +1864,18 @@ class TestKeptFlag:
         ({"type": "plain", "children": [7]}, False),
         ({"type": "plain"}, False),
         ({"type": "plain", "children": None}, False),
-        # A chunk of the entry's eden is taken as it is.
+        # A chunk of the entry's eden is taken as it is, whatever its data; a member of eden
+        # that is null fails the projection, named by the children or not; a string is indexed
+        # by its UTF-16 units.
         ({"type": "plain", "children": ["h:gone"], "eden": {"h:gone": {"data": "x"}}}, True),
+        ({"type": "plain", "children": ["h:gone"], "eden": {"h:gone": {"data": 5}}}, True),
+        ({"type": "plain", "children": [], "eden": {"unused": None}}, False),
+        ({"type": "plain", "children": ["0"], "eden": "\U0001f600x"}, True),
+        ({"type": "plain", "children": ["1"], "eden": "\U0001f600x"}, True),
+        ({"type": "plain", "children": ["2"], "eden": "\U0001f600x"}, True),
+        ({"type": "plain", "children": ["3"], "eden": "\U0001f600x"}, False),
+        ({"type": "plain", "children": ["0"], "eden": "\ud83d"}, True),
+        ({"type": "plain", "children": ["h:gone"], "eden": 7}, False),
         # A legacy note reads as it is stored.
         ({"type": "notes", "data": "legacy"}, True),
         ({}, True),

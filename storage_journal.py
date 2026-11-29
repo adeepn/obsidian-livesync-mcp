@@ -1467,8 +1467,10 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
 
     def _retirement(self, store: JournalStore, path: str) -> dict | None:
         """The soft deletion of a renamed source over the object a raw get
-        returns, or ``None`` where that is no live note or its deletion is
-        refused."""
+        returns, or ``None`` where that is no live note, its revision is one
+        core refuses, or the body names another path than its document's
+        (the peer's own boundary). The revision the deletion would name is
+        not caught here."""
         try:
             parent = self._raw(store, self._doc_id(path), path)
         except StorageError:

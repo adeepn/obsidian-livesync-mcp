@@ -1368,6 +1368,10 @@ try {
     // A chunk of the entry's eden is taken as it is, before anything is read by key.
     'tombstone-eden-chunk': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: ['h:u'],
       eden: {'h:u': {data: 5}}, _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // A member of eden that is null: the projection reads its data and fails, whatever
+    // the entry's children name.
+    'tombstone-eden-null': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: [],
+      eden: {unused: null}, _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
     // A held chunk that is followed by a missing one: the read fails on the second.
     'tombstone-encrypted-then-missing-chunk': [[{_id: 'h:e', _rev: '1-e', type: 'leaf', data: 'enc'},
       {_id: 'n.md', _rev: '2-b', type: 'newnote', path: 'n.md', children: ['h:e', 'h:u'],

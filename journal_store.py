@@ -1020,8 +1020,10 @@ class JournalStore:
         manager for the chunks it names and takes them as they are stored,
         decoding nothing (``respondEntryFromMeta``): its ``children`` are
         spread, which fails where the field is neither an array nor a
-        string; a chunk of its ``eden`` is taken as it is; every other chunk
-        is read by key and is available only where the listing gives a chunk
+        string; its ``eden`` is projected first, every member's ``data``
+        read whatever its chunk is named by, which fails where a member is
+        null; a chunk so made is taken as it is; every other chunk is read
+        by key and is available only where the listing gives a chunk
         document for it (``DatabaseReadLayer``: a document that is not a
         chunk document fails the read, a missing one is not available). A
         failure is a ``ContentReadError``, and the read answers nothing.
@@ -1029,6 +1031,15 @@ class JournalStore:
         kind = served.get("type")
         if not _js_truthy(kind) or kind == "notes":
             return True
+        eden = served.get("eden")
+        taken = set()
+        if _js_truthy(eden) and isinstance(eden, (dict, list, str)):
+            members = eden.items() if isinstance(eden, dict) else enumerate(_utf16_units(eden))
+            for key, member in members:
+                # `data.data` of the projection: null has no property to read.
+                if member is None:
+                    return False
+                taken.add(str(key))
         children = served.get("children")
         if isinstance(children, list):
             names = children
@@ -1037,13 +1048,6 @@ class JournalStore:
             names = list(children)
         else:
             return False
-        eden = served.get("eden")
-        if isinstance(eden, dict):
-            taken = {str(key) for key in eden}
-        elif isinstance(eden, (list, str)):
-            taken = {str(index) for index in range(len(eden))}
-        else:
-            taken = set()
         for name in names:
             if not isinstance(name, str):
                 # The listing is asked for a key that is no string.
@@ -1329,6 +1333,12 @@ def _dump_doc(doc: dict) -> str:
     # Retain local handling of replayed numeric overflows for note isolation;
     # strict wire publication validation belongs in serialize_journal.
     return escape_json_surrogates(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+
+
+def _utf16_units(text: str) -> list:
+    """A string as JavaScript indexes it: one member per UTF-16 code unit."""
+    data = text.encode("utf-16-le", "surrogatepass")
+    return [chr(int.from_bytes(data[at:at + 2], "little")) for at in range(0, len(data), 2)]
 
 
 def _path_readable(doc: dict) -> bool:

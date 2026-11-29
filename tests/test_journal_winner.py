@@ -488,7 +488,8 @@ def test_fixture_receives_through_the_published_database():
         "slot-collision-named-tombstone", "slot-collision-tombstone", "numeric-hash",
         "missing-body", "padded-tombstone", "colon-tombstone", "missing-tombstone",
         "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk",
-        "tombstone-eden-chunk", "tombstone-encrypted-then-missing-chunk", "legacy-deleted-without-data",
+        "tombstone-eden-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
+        "legacy-deleted-without-data",
         "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
         "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
@@ -546,10 +547,10 @@ def test_fixture_receives_through_the_published_database():
     # its chunks are taken as stored — one held with data that does not decode reads, a missing
     # one does not.
     hashed_writes = {"idb": ["absent", "colon-tombstone", "missing-tombstone", "tombstone-without-children",
-                             "tombstone-missing-chunk", "tombstone-encrypted-then-missing-chunk",
+                             "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
                              "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"],
                      "level": ["absent", "missing-tombstone", "tombstone-without-children",
-                               "tombstone-missing-chunk", "tombstone-encrypted-then-missing-chunk",
+                               "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
                                "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"]}
     # The content of a deleted entry reads as the plugin reads it: its children are spread, its
     # chunks of eden are taken first, and its other chunks are taken as stored — one held with
@@ -561,9 +562,10 @@ def test_fixture_receives_through_the_published_database():
     named = {"id": "n.md", "rev": "2-b"}
     assert [(saves[name]["base"], saves[name]["value"]["ok"]) for name in (
         "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk",
-        "tombstone-eden-chunk", "tombstone-encrypted-then-missing-chunk", "legacy-deleted-without-data",
-        "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type")] == [
-        (None, True), (named, True), (None, True), (named, True), (None, True), (named, True),
+        "tombstone-eden-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
+        "legacy-deleted-without-data", "deleted-unknown-type", "tombstone-unknown-type",
+        "deleted-leaf-type", "tombstone-leaf-type")] == [
+        (None, True), (named, True), (None, True), (named, True), (None, True), (None, True), (named, True),
         (None, False), (None, True), (None, False), (None, True)]
     assert all(saves[name]["value"]["status"] == 409 for name in ("deleted-unknown-type", "deleted-leaf-type"))
     for adapter in ("idb", "level"):
@@ -1173,7 +1175,7 @@ async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_i
         await backend.close()
 
 
-@pytest.mark.parametrize("state", ["mixed", "tombstone-without-children", "unknown-type"])
+@pytest.mark.parametrize("state", ["mixed", "tombstone-without-children", "eden-null", "unknown-type"])
 async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_path, state):
     # The destination of a copy or a rename is a file saved over whatever the destination
     # path holds: the same base a save names there, whatever the source is.
@@ -1184,6 +1186,8 @@ async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_pat
                    '_deleted': True, '_revisions': {'start': 1, 'ids': ['null']}}],
         "tombstone-without-children": [{'_id': 'n.md', '_rev': '2-b', 'type': 'plain', 'path': 'n.md',
                                         '_deleted': True, '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
+        "eden-null": [{'_id': 'n.md', '_rev': '2-b', 'type': 'plain', 'path': 'n.md', 'children': [],
+                       'eden': {'unused': None}, '_deleted': True, '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
         "unknown-type": [{'_id': 'n.md', '_rev': '2-b', 'type': 'weird', 'path': 'n.md',
                           '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
     }[state]
