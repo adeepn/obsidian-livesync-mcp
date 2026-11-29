@@ -128,24 +128,63 @@ try {
   // missing, the revision the keyed listing names, read by name. Its source is evaluated like
   // the decoder's, in a context holding what it uses: the path identity, the read scope and
   // the file filter, which stands here for a document a tool has already selected
-  // (isErrorOfMissingDoc is utils_couchdb.ts:15-17).
+  // (isErrorOfMissingDoc is utils_couchdb.ts:15-17). The same context holds the read of an
+  // entry's content from its metadata (getDBEntryFromMeta, respondEntryFromMeta), which a file
+  // save reads before it names its base; the chunk manager and the retrieval policy stand for
+  // a save's local-only read of chunks held as documents.
   const entries = pinned('managers/EntryManager/EntryManagerImpls.ts');
   const readerContext = vm.createContext({
     isTargetFile: () => true, readFromDatabase: (_, read) => read(),
     isErrorOfMissingDoc: error => error.status == 404,
-    ContentReadError: class extends Error {}, Logger: () => {}});
-  vm.runInContext(stripTypeScriptTypes(entries.slice(
-    entries.indexOf('export async function getDBEntryMetaByPath('), entries.indexOf('export function isLegacyNote'))
-    .replace('export ', '')), readerContext);
+    ContentReadError: class extends Error { constructor(failure) { super('ContentReadError'); this.failure = failure; } },
+    Logger: () => {},
+    computeChunkRetrievalMethod: () => ({waitForDelivery: false, preventRemoteRequest: true})});
+  // Two spans of the module: the path read up to the legacy entry, and the content read from its
+  // metadata on. Between them lies the chunk retrieval policy, which a save asks with localOnly
+  // set and which answers before it reads a setting; the seam gives that answer.
+  const evaluated = ['export async function getDBEntryMetaByPath(', 'export function canUseOnDemandChunking(',
+    '\nasync function respondEntryFromMeta(', 'export async function getDBEntryByPath(']
+    .map(marker => entries.indexOf(marker));
+  if (evaluated.some(at => at < 0) || evaluated.some((at, index) => index && at <= evaluated[index - 1])) {
+    throw Error('EntryManagerImpls.ts no longer lays its reads out as this generator reads them');
+  }
+  for (const source of [entries.slice(evaluated[0], evaluated[1]), entries.slice(evaluated[2], evaluated[3])]) {
+    vm.runInContext(stripTypeScriptTypes(source.replace(/^export /gm, '')), readerContext);
+  }
+  const readerHost = {services: {path: {path2id: async name => name, id2path: (_, meta) => meta.path},
+    setting: {currentSettings: () => ({})}}};
+  const managersOver = db => ({localDatabase: db, log: () => {}, chunkManager: {read: async keys => {
+    const rows = (await db.allDocs({keys, include_docs: true})).rows;
+    return rows.map(row => 'doc' in row && row.doc ? row.doc : false);
+  }}});
   const readEntryMetaOf = async (db, id) => {
-    const host = {services: {path: {path2id: async name => name}}};
     try {
-      const meta = await readerContext.getDBEntryMetaByPath(host, {localDatabase: db}, id, undefined, true);
+      const meta = await readerContext.getDBEntryMetaByPath(readerHost, managersOver(db), id, undefined, true);
       return meta === false ? false
         : {id: meta._id, rev: meta._rev, deleted: Boolean(meta.deleted), type: meta.type, children: meta.children};
     } catch (error) {
       return {threw: error.message ?? String(error)};
     }
+  };
+  // The base a file save names over a starting state: the revision the plugin's path read gives
+  // (saving.ts:269-270 observeStorageSave, :452 saveClassifiedStorage, :397 createStorageRevision),
+  // carried into a forced put (storeWithBaseRevision, mode "force-base",
+  // ServiceDatabaseFileAccessBase.ts:108-117, EntryManagerImpls.ts:287-290). Of the entry read
+  // with its content; where a live entry's content did not read, of its metadata; a deleted
+  // entry whose content did not read, or no entry, names none, and the put goes without a
+  // revision. A conflicted document takes the conflict policy's flow instead, which this does not
+  // stand for.
+  const saveBase = async db => {
+    const managers = managersOver(db);
+    const meta = await readerContext.getDBEntryMetaByPath(readerHost, managers, 'n.md', undefined, true);
+    if (!meta) return null;
+    let entry = false;
+    try {
+      entry = await readerContext.getDBEntryFromMeta(readerHost, managers, meta, false, false, false);
+    } catch (error) {
+      if (!(error instanceof readerContext.ContentReadError)) throw error;
+    }
+    return entry ? {_id: entry._id, _rev: entry._rev} : meta.deleted ? null : {_id: meta._id, _rev: meta._rev};
   };
   const decoderContext = vm.createContext({Uint8Array, TextEncoder, TextDecoder});
   const evaluate = source => vm.runInContext(
@@ -340,7 +379,7 @@ try {
   // The database a file is written over: every seed file received, then the base a raw get
   // hands the plugin, or null where that get reports the document missing. A starting state
   // the published database does not take is a failure here, never an outcome of the operation.
-  async function openedOver(open, files) {
+  async function openedOver(open, files, kind = 'write') {
     const db = open();
     for (const file of files) {
       const outcome = await receiveFile(db, file);
@@ -359,7 +398,7 @@ try {
         throw error;
       }
     }
-    return {db, base};
+    return {db, base: kind === 'save' ? await saveBase(db) : base};
   }
   // What a device holds that receives the record a put made, as a journal carries it: the same
   // starting state, then the stored document with its chain (new_edits: false), the revision
@@ -472,13 +511,13 @@ try {
   const WRITTEN = '<the revision written>';
   const MISSING = {ok: false, status: null, error: 'missing', id: null, written: null, generation: null,
     ancestors: null, conflicts: null, after: null, replayed: null};
-  // What the plugin hands the put over the base a raw get returned. Its write (saving.ts:391-404,
-  // createStorageRevision → putDBEntry mode "latest", EntryManagerImpls.ts:287-299): a new
-  // document, with _rev only where the get supplied one. Its deletion (deleteDBEntryByPath,
-  // EntryManagerImpls.ts:728-790): the object itself, marked, so it is written into the
-  // document it names.
+  // What the plugin hands the put over a starting state. A write in mode "latest" (the legacy
+  // callers of store, EntryManagerImpls.ts:291-303: a raw get supplies the revision, and none
+  // where it fails) and a file save (the base saveBase names): a new document, with _rev only
+  // where the base supplied one. Its deletion (deleteDBEntryByPath, EntryManagerImpls.ts:728-790):
+  // the object itself, marked, so it is written into the document it names.
   const pluginDoc = (kind, base) => {
-    if (kind === 'write') {
+    if (kind === 'write' || kind === 'save') {
       return {_id: 'n.md', path: 'n.md', type: 'plain', children: [], ctime: 1, mtime: 2, size: 1, eden: {},
         ...(base ? {_rev: base._rev} : {})};
     }
@@ -496,7 +535,7 @@ try {
   async function nativeOperation(open, files, kind, seen) {
     let result, hashed;
     for (let attempt = 0; ; attempt++) {
-      const {db, base} = await openedOver(open, files);
+      const {db, base} = await openedOver(open, files, kind);
       seen.base = identified(base);
       try {
         const doc = pluginDoc(kind, base);
@@ -551,7 +590,7 @@ try {
     }
     const ids = [];
     for (let round = 0; round < 3; round++) {
-      const {db, base} = await openedOver(open, files);
+      const {db, base} = await openedOver(open, files, kind);
       try {
         const rev = (await db.put(pluginDoc(kind, base), {force: true})).rev;
         ids.push(rev.slice(rev.indexOf('-') + 1));
@@ -1476,6 +1515,7 @@ try {
       const both = {};
       for (const [adapter, open] of [['idb', openIdb], ['level', openLevel]]) {
         both[adapter] = {write: await attempted(seen => nativeOperation(open, files, 'write', seen)),
+          save: await attempted(seen => nativeOperation(open, files, 'save', seen)),
           delete: await attempted(seen => nativeOperation(open, files, 'delete', seen))};
       }
       writes.push({name, files, idb: both.idb, level: both.level});

@@ -944,9 +944,10 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             raise JournalBackend._translate_decode_error(exc) from None
 
     @staticmethod
-    def _put_base(store: JournalStore, doc_id: str, path: str) -> dict | None:
-        """The base a device's put takes its revision from, the store's
-        refusal of a document PouchDB answers with a conflict as a typed error."""
+    def _put_base(store: JournalStore, doc_id: str, path: str) -> tuple[dict | None, bool]:
+        """The base a device's file save names, and whether its put carries
+        no revision; the store's refusal of a document PouchDB answers with
+        a conflict as a typed error."""
         try:
             return store.put_base(doc_id, path)
         except ValueError as exc:
@@ -1047,10 +1048,10 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         as a device refuses it.
 
         The id of the revision is a uuid's where the plugin's ``put`` names
-        the revision itself, as it does over a base a raw ``get`` handed
-        (pouchdb-utils ``rev``), and a value drawn uniformly where the put
-        names none and PouchDB hashes the document instead: over a
-        revision-deleted winner the tree names (``hashed``), or for a new
+        the revision itself, as a file save does over the base its path read
+        gave (pouchdb-utils ``rev``), and a value drawn uniformly where the
+        put names none and PouchDB hashes the document instead: below a
+        revision-deleted winner the adapter kept (``hashed``), or for a new
         note. That hash is of a device's own document, which the peer does
         not hold; a value drawn uniformly ranks the same way among ids.
         """
@@ -1301,15 +1302,15 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         """Publish encoded chunk data through the shared write transaction."""
         store = self._require_store("write_note")
         doc_id = self._doc_id(path)
-        parent = self._put_base(store, doc_id, path)
+        base, revisionless = self._put_base(store, doc_id, path)
+        parent = base
         self._validate_identity(parent, doc_id)
         self._check_expected_rev(parent, expected_rev)
-        # A new revision always descends from the base a device's put takes
-        # its revision from, whatever its state or type: that is what a
-        # device does when a file appears over an existing entry
-        # (saving.ts:391-404, createStorageRevision → putDBEntry mode
-        # "latest"). A new tree starts only where no document is.
-        base = parent
+        # A new revision always descends from the base a device's file save
+        # names, whatever its state or type: that is what a device does when
+        # a file is saved over an existing entry (saving.ts:269-270, :452,
+        # :397; storeWithBaseRevision). A new tree starts only where no
+        # document is.
         live = parent is not None and is_note_document(parent)
         if live and create and not overwrite:
             raise NoteExists(f"note already exists: {path}")
@@ -1356,8 +1357,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             )
             body.setdefault("ctime", stamp)
         body.update(_id=doc_id, path=canonical_path(path))
-        # Only a base a raw `get` handed carries its revision into the plugin's put.
-        body = self._next_revision(body, base, hashed=store.raw_get(doc_id) is None)
+        # The revision the save names is carried into the plugin's put.
+        body = self._next_revision(body, base, hashed=revisionless)
         replacements = self._publish(chunks, [body], attachment_data=attachment_data)
         result = self._meta_from_doc(body)
         if replacements:
@@ -1398,7 +1399,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
 
     def _copy_revision(self, source: dict, new_path: str, overwrite: bool) -> dict:
         doc_id = self._doc_id(new_path)
-        target = self._put_base(self._require_store("move/copy"), doc_id, new_path)
+        target, revisionless = self._put_base(self._require_store("move/copy"), doc_id, new_path)
         self._validate_identity(target, doc_id)
         if target is not None and is_note_document(target) and not overwrite:
             raise NoteExists(f"note already exists: {new_path}")
@@ -1406,8 +1407,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             source, _id=doc_id, path=canonical_path(new_path),
             mtime=int(time.time() * 1000),
         )
-        return self._next_revision(
-            body, target, hashed=self._require_store("move/copy").raw_get(doc_id) is None)
+        return self._next_revision(body, target, hashed=revisionless)
 
     async def rename_note(
         self, path: str, new_path: str, *, overwrite: bool = False

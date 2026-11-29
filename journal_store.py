@@ -923,8 +923,9 @@ class JournalStore:
 
     def raw_get(self, doc_id: str) -> dict | None:
         """The body a raw ``get`` returns, which the plugin reads the base of
-        a file or a deletion with (`EntryManagerImpls.ts:295, 746`), or
-        ``None`` where that ``get`` reports the document missing: no document,
+        a deletion with (`EntryManagerImpls.ts:746`) and of a legacy write in
+        mode ``latest`` (:295), or ``None`` where that ``get`` reports the
+        document missing: no document,
         a winner the tree marks revision-deleted, or no body in the winner's
         slot.
 
@@ -954,38 +955,58 @@ class JournalStore:
                 paths=(DiagnosticPath(path, remote=True),)))
         return base
 
-    def put_base(self, doc_id: str, path: str) -> dict | None:
-        """The base a file is put over on a device, or ``None`` where no
-        document is and the write starts a tree.
+    def put_base(self, doc_id: str, path: str) -> tuple[dict | None, bool]:
+        """The base a device's file save puts the new document over, and
+        whether that put carries no revision.
 
-        That is the body a raw ``get`` hands to the ``put``
-        (`EntryManagerImpls.ts:295`), with the revision core refuses refused
-        as a deletion's is. Where that ``get`` reports the document missing
-        and one is, the ``put`` goes without a revision; PouchDB attaches it
-        below the winner the tree names only where the adapter kept that
-        winner deleted (pouchdb-adapter-utils ``updateDoc``): the winner is
-        returned for that, its stored body if one is. Any other such
-        document makes PouchDB answer the write with a conflict, and raises
+        A save names the revision the plugin's path read gives
+        (saving.ts:269-270, :452, :397) and puts over it with ``force``
+        (``storeWithBaseRevision``, mode force-base,
+        EntryManagerImpls.ts:287-290): over a live entry, and over a deleted
+        one whose content it read. Where the read answers nothing, or over a
+        deleted entry whose content it did not read, the put carries no
+        revision: a new tree where no document is, and otherwise what
+        PouchDB makes of it (pouchdb-adapter-utils ``updateDoc``). That
+        function sets the name of the winner the adapter kept on the
+        document and parses it again where the adapter kept that winner
+        deleted: the put descends from it, with an id hashed from the
+        document, and the winner is returned here for that. Any other such
+        document makes PouchDB answer the put with a conflict, and raises
         :class:`NoteDecodeError` here, so that nothing is published over it.
+        A document with conflicts takes the conflict policy's flow, which
+        this is not.
+
+        The base is the entry the read returns, attachments as stubs; over a
+        shared slot it is the body another document left there.
         """
         tree = self._tree(doc_id)
         if tree is None:
-            return None
-        base = self.delete_base(doc_id, path)
-        if base is not None:
-            return base
-        rev = winning_rev(tree)
-        if _named(tree, rev):
-            # A raw get reports this winner missing, so the put names no revision of
-            # the body's; PouchDB takes the winner's. A write that names no revision
-            # is admitted over a deleted document only (updateDoc, previouslyDeleted),
-            # and deleted is the flag the adapter kept, not what the stored tree
-            # says of the winner's name: where a number beyond every double gives
-            # two leaves one name, the two disagree.
-            if self._kept(doc_id, tree)[1]:
-                base = _served(self._body(doc_id, rev) or {"_id": doc_id}, True)
-                base["_id"], base["_rev"] = doc_id, rev
-                return base
+            return None, True
+        served = self.winner(doc_id)
+        if served is not None:
+            if not (_js_truthy(served.get("_deleted")) or _js_truthy(served.get("deleted"))):
+                return served, False
+            try:
+                self._read_note_content(served)
+            except EncryptedNoteError:
+                # The plugin reads the content as it is stored; it decrypts later.
+                return served, False
+            except ValueError:
+                # The content did not read: the save names no revision.
+                pass
+            else:
+                return served, False
+        name, deleted = self._kept(doc_id, tree)
+        if _named(tree, name):
+            # A put that names no revision is admitted over a deleted document
+            # only (updateDoc, previouslyDeleted), and deleted is the flag the
+            # adapter kept, not what the stored tree says of the winner's name:
+            # where a number beyond every double gives two leaves one name, the
+            # two disagree.
+            if deleted:
+                base = _served(self._body(doc_id, name) or {"_id": doc_id}, True)
+                base["_id"], base["_rev"] = doc_id, name
+                return base, True
             raise NoteDecodeError(PublicDiagnostic(
                 DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
                 paths=(DiagnosticPath(path, remote=True),)))

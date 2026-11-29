@@ -1813,12 +1813,10 @@ class TestKeptFlag:
         assert "_deleted" not in store.winner("n.md")
         assert store.read_note("n.md")[1] == ""
         assert store.note_ids() == ["n.md"]
-        # A device answers a write that names no revision with a conflict: the
-        # adapter's flag says "not deleted", so the put is not one over a deleted
-        # document, and its tree names no revision for it to descend from.
-        with pytest.raises(NoteDecodeError) as refused:
-            store.put_base("n.md", "n.md")
-        assert refused.value.diagnostic.code is DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY
+        # A file saved over it names the revision the plugin's path read gave, and its put
+        # carries that revision; a put that names none conflicts over this document.
+        base, revisionless = store.put_base("n.md", "n.md")
+        assert (base["_id"], base["_rev"], revisionless) == ("n.md", "1-Infinity", False)
         reopened = JournalStore(store.state_dir, PATH_IDENTITY_LEGACY)
         try:
             assert reopened._kept("n.md", reopened._tree("n.md")) == ("1-Infinity", False)
@@ -1834,13 +1832,24 @@ class TestKeptFlag:
         store.apply_journal(JOURNAL_2, {}, [revision("2-b", ["b", "a"], _deleted=True, **note)])
         assert store._kept("n.md", store._tree("n.md")) == ("2-b", True)
         assert store.note_ids() == []
-        base = store.put_base("n.md", "n.md")
-        assert (base["_id"], base["_rev"], base["_deleted"]) == ("n.md", "2-b", True)
+        # A file saved over the tombstone names its revision; the base is the entry
+        # the path read gives, marked deleted.
+        base, revisionless = store.put_base("n.md", "n.md")
+        assert (base["_id"], base["_rev"], base["_deleted"], revisionless) == ("n.md", "2-b", True, False)
         # The flag is the last batch's.
         store.apply_journal("1700000002000-docs.jsonl.gz", {}, [revision("3-c", ["c", "b", "a"], **note)])
         assert store._kept("n.md", store._tree("n.md")) == ("3-c", False)
         assert store.note_ids() == ["n.md"]
-        assert store.put_base("n.md", "n.md")["_rev"] == "3-c"
+        assert store.put_base("n.md", "n.md")[0]["_rev"] == "3-c"
+
+    def test_a_save_over_a_tombstone_whose_content_does_not_read_names_no_revision(self, store):
+        # The path read gives the deleted entry, and the save reads its content before it
+        # names its base; a chunk of it is missing, so the save names no revision and PouchDB
+        # attaches the put below the winner the adapter kept deleted.
+        store.apply_journal(JOURNAL_1, {}, [revision("2-b", ["b", "a"], type="plain", path="n.md",
+                                                         children=["h:missing"], _deleted=True)])
+        base, revisionless = store.put_base("n.md", "n.md")
+        assert (base["_id"], base["_rev"], base["_deleted"], revisionless) == ("n.md", "2-b", True, True)
 
 
 class TestStateWithoutTheFlag:
@@ -1900,7 +1909,7 @@ class TestStateWithoutTheFlag:
                 receive(store, JOURNAL_1, BEYOND)
                 receive(store, JOURNAL_2, SIBLING)
                 kept.append((store._kept("n.md", store._tree("n.md")), store.raw_get("n.md"),
-                             store.put_base("n.md", "n.md")))
+                             store.put_base("n.md", "n.md")[0]))
             finally:
                 store.close()
         assert kept[0] == kept[1]

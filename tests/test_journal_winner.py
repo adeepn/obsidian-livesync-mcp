@@ -27,10 +27,12 @@ import gzip
 import json
 import math
 import re
+import types
 from pathlib import Path
 
 import pytest
 
+import storage_journal
 from diagnostic_codes import DiagnosticCode
 from journal_codec import deflate_journal, inflate_journal, parse_journal, serialize_journal
 from revision_tree import _JS_WHITESPACE, _decode_base64, _parse_int, _string_number
@@ -365,7 +367,7 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
     # A revision-deleted leaf whose hash is null in the stored tree is not reported deleted:
     # a device names a revision by a string. A raw get hands the plugin its body, and the
     # write goes over it as over a live one.
-    tombstone = next(entry for entry in FIXTURE["writes"] if entry["name"] == "nonfinite-hash-tombstone")["idb"]["write"]
+    tombstone = next(entry for entry in FIXTURE["writes"] if entry["name"] == "nonfinite-hash-tombstone")["idb"]["save"]
     assert tombstone["base"] == {"id": "n.md", "rev": "1-Infinity"}
     assert (tombstone["value"]["ancestors"], tombstone["value"]["conflicts"]) == (["Infinity"], [])
     # A number beyond every double beside a revision-deleted leaf whose hash is the string
@@ -382,11 +384,13 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
     assert (mixed["winner"], mixed["deleted"], mixed["all"], mixed["plain"], mixed["leaves"]) == (
         "1-null", True, {"rev": "1-Infinity", "deleted": False}, {"error": "deleted"},
         [["1-null", False], ["1-null", True]])
+    # A file saved over it names the revision the path read gave, `1-Infinity`, and the put
+    # with force attaches the new revision as a root above its hash, the leaves there staying
+    # as conflicts; a put that names no revision, the raw get's base here, conflicts.
     mixed_write = next(entry for entry in FIXTURE["writes"]
-                       if entry["name"] == "nonfinite-hash-and-null-tombstone")["idb"]["write"]
-    assert mixed_write == {"base": None, "value": {"ok": False, "status": 409, "error": "conflict", "id": None,
-                                                   "written": None, "generation": None, "ancestors": None,
-                                                   "conflicts": None, "after": None, "replayed": None}}
+                      if entry["name"] == "nonfinite-hash-and-null-tombstone")["idb"]["save"]
+    assert (mixed_write["base"], mixed_write["value"]["ok"], mixed_write["value"]["ancestors"],
+            mixed_write["value"]["conflicts"]) == ({"id": "n.md", "rev": "1-Infinity"}, True, ["Infinity"], ["1-null"])
     assert (held["nonfinite-hash-and-sibling"][0]["all"]) == {"rev": "2-Infinity", "deleted": False}
     # Beside a numeric leaf of its position, in one batch: the winner is named in memory, where
     # Infinity is not below 5, and again from the stored tree, where null is below 5. A plain
@@ -520,48 +524,51 @@ def test_fixture_receives_through_the_published_database():
     # the greatest uuid wins. Both orders are recorded where both can happen, and what the
     # writing database holds is recorded for the lowest order, a draw above it being drawn again.
     assert [(entry["name"], op, len(value["replayed"])) for entry in FIXTURE["writes"]
-            for op in ("write", "delete")
+            for op in ("save", "delete")
             if (value := entry["idb"][op].get("value")) and value["replayed"] and len(value["replayed"]) > 1] == [
-        ("tie-inside-the-uuids", "write", 2), ("tie-at-the-greatest-uuid", "write", 2)]
+        ("tie-inside-the-uuids", "save", 2), ("tie-at-the-greatest-uuid", "save", 2)]
     for name in ("tie-inside-the-uuids", "tie-at-the-greatest-uuid"):
-        tied = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)["idb"]["write"]["value"]
+        tied = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)["idb"]["save"]["value"]
         assert tied["conflicts"] == ["<the revision written>"] and tied["after"]["id"] != "n.md"
         assert [held["serves"] for held in tied["replayed"]] == ["written", "other"]
-    below = next(entry for entry in FIXTURE["writes"] if entry["name"] == "tie-below-every-uuid")["idb"]["write"]["value"]
+    below = next(entry for entry in FIXTURE["writes"] if entry["name"] == "tie-below-every-uuid")["idb"]["save"]["value"]
     assert below["replayed"] == [{"conflicts": ["5-00000000000030000000000000000000:4-b"],
                                   "after": {"id": "n.md", "deleted": False}, "serves": "written"}]
-    # A put without a revision — a new note, or one below a revision-deleted winner — has
-    # PouchDB hash the document; every other names the revision by a uuid, on both adapters.
-    hashed_writes = ["absent", "revision-tombstone", "tombstone-above-deletion", "colon-tombstone",
-                     "missing-tombstone", "high-root-tombstone", "zero-root-tombstone",
-                     "double-limit-tombstone", "double-edge-tombstone"]
+    # A save without a revision — a new note, one over a deleted entry whose content did not
+    # read, or one over a deleted document where the adapter's path read answered nothing — has
+    # PouchDB hash the document; every other names the revision by a uuid. A save over a revision
+    # tombstone carries the tombstone's revision, where the base a raw get gives named none.
+    hashed_writes = {"idb": ["absent", "colon-tombstone", "missing-tombstone", "double-limit-tombstone"],
+                     "level": ["absent", "missing-tombstone", "double-limit-tombstone"]}
     for adapter in ("idb", "level"):
-        assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+        assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
                 if (value := entry[adapter][op].get("value")) and value["ok"] and value["ids"]["hashed"]] == [
-            (name, "write") for name in hashed_writes]
+            (name, "save") for name in hashed_writes[adapter]]
         assert all(value["ids"]["distinct"] == 3 and value["ids"]["uuid4"] and not value["ids"]["hashed"]
-                   for entry in FIXTURE["writes"] for op in ("write", "delete")
+                   for entry in FIXTURE["writes"] for op in ("save", "delete")
                    if (value := entry[adapter][op].get("value")) and value["ok"]
-                   and entry["name"] not in hashed_writes)
+                   and entry["name"] not in hashed_writes[adapter])
     # A digest may happen to be spelled like a uuid; only a uuid always is, over three puts.
-    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
             if (value := entry["idb"][op].get("value")) and value["ok"] and value["ids"]["hashed"]
-            and value["ids"]["uuid4"]] == [("absent", "write")]
+            and value["ids"]["uuid4"]] == [("absent", "save")]
     # Both adapters agree on every starting state but where the IDB adapter decodes the
     # revision off the slot's key and the level core does not, where the database throws:
     # IDB answers with an error, the level core never answers, and where a revision-deleted
     # leaf whose hash is the string "null" lies beside a live one whose hash is a number
     # beyond every double: the level core keeps a body as JSON, its raw get hands the base
-    # and the write goes over it, where IDB's conflicts.
+    # of the legacy write and that goes over it, where IDB's conflicts. A save over a
+    # revision-deleted winner whose name holds a colon carries the revision on the level
+    # core, which read it back, and names none on IDB.
     assert [entry["name"] for entry in FIXTURE["writes"] if entry["idb"] != entry["level"]] == [
         "colon-revision", "slot-collision", "slot-collision-deep", "slot-collision-named-tombstone",
-        "slot-collision-tombstone", "exponent-tombstone", "exponent-tombstone-chain",
+        "slot-collision-tombstone", "colon-tombstone", "exponent-tombstone", "exponent-tombstone-chain",
         "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
         "nonfinite-hash-and-null-tombstone"]
-    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
             if entry["idb"][op].get("value") and entry["idb"][op]["value"]["status"] == 500
             and entry["level"][op].get("unsettled") is True] == [
-        ("exponent-tombstone", "write"), ("exponent-tombstone-chain", "write")]
+        ("exponent-tombstone", "save"), ("exponent-tombstone-chain", "save")]
     # Bases no raw get hands, given to the put directly: core refuses a revision whose
     # generation prints with an exponent, and at 2^53 the next generation is the base's own.
     assert [entry["rev"] for entry in FIXTURE["handed"]] == [
@@ -616,29 +623,29 @@ def test_fixture_receives_through_the_published_database():
     # rounds the tree's rooting (pouchdb-merge rootToLeaf and stem): the writer's winner then
     # has no slot, while the record it publishes is rooted one lower and is read. The peer
     # publishes what the device publishes and holds what a receiver holds.
-    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
             if (value := entry["idb"][op].get("value")) and value["ok"]
             and isinstance(value["replayed"][0]["conflicts"], list)
             and value["replayed"][0]["conflicts"] != value["conflicts"]] == [
-        ("branch-shared-base-two-roots", "write"), ("branch-shared-base-two-roots", "delete"),
-        ("double-edge", "write"), ("double-edge", "delete"),
-        ("double-edge-chain", "write"), ("double-edge-chain", "delete"),
-        ("tie-inside-the-uuids", "write"), ("tie-at-the-greatest-uuid", "write")]
-    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+        ("branch-shared-base-two-roots", "save"), ("branch-shared-base-two-roots", "delete"),
+        ("double-edge", "save"), ("double-edge", "delete"),
+        ("double-edge-chain", "save"), ("double-edge-chain", "delete"),
+        ("tie-inside-the-uuids", "save"), ("tie-at-the-greatest-uuid", "save")]
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
             if (value := entry["idb"][op].get("value")) and value["ok"]
             and value["replayed"][0]["after"] != value["after"]] == [
-        ("double-limit-tombstone", "write"), ("double-edge", "write"), ("double-edge", "delete"),
-        ("double-edge-chain", "write"), ("double-edge-chain", "delete"), ("double-edge-tombstone", "write"),
-        ("tie-inside-the-uuids", "write"), ("tie-at-the-greatest-uuid", "write")]
+        ("double-limit-tombstone", "save"), ("double-edge", "save"), ("double-edge", "delete"),
+        ("double-edge-chain", "save"), ("double-edge-chain", "delete"), ("double-edge-tombstone", "save"),
+        ("tie-inside-the-uuids", "save"), ("tie-at-the-greatest-uuid", "save")]
     # The revision named is the base's generation plus one as a double adds it; the chain the
     # plugin reads back is rooted where pouchdb-merge rooted the tree.
-    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("write", "delete")
+    assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
             if (value := entry["idb"][op].get("value")) and value["ok"]
             and value["written"] != value["generation"]] == [
-        ("double-limit-tombstone", "write"), ("double-edge", "write"), ("double-edge", "delete"),
-        ("double-edge-chain", "write"), ("double-edge-chain", "delete"), ("double-edge-tombstone", "write")]
+        ("double-limit-tombstone", "save"), ("double-edge", "save"), ("double-edge", "delete"),
+        ("double-edge-chain", "save"), ("double-edge-chain", "delete"), ("double-edge-tombstone", "save")]
     assert all(entry["idb"][op]["value"]["written"] == entry["idb"][op]["value"]["generation"]
-               for entry in FIXTURE["writes"] for op in ("write", "delete")
+               for entry in FIXTURE["writes"] for op in ("save", "delete")
                if entry["idb"][op].get("value") and entry["idb"][op]["value"]["ok"]
                and "double-" not in entry["name"])
     assert [case["files"][-1]["outcome"] for case in FIXTURE["cases"]
@@ -728,16 +735,14 @@ async def tombstoned(tmp_path):
 STATES = [entry["name"] for entry in FIXTURE["writes"]]
 # PouchDB answers a put over these with an error and writes nothing: a revision core
 # refuses, and a winner the tree names by a number no slot was stored under.
-UNWRITABLE = {"colon-revision": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
+UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVISION,
               "missing-body": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "padded-tombstone": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
               "double-limit": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
-              # The stored tree names the winner deleted, the flag kept beside the name does
-              # not: a device answers the write, which names no revision, with a conflict.
-              "nonfinite-hash-and-null-tombstone": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
+              }
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -801,22 +806,28 @@ def held_as_receiver(backend, doc_id, written, replayed):
 
 @pytest.mark.parametrize("name", STATES)
 async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
-    # The plugin reads the base with a raw get, which decodes the revision off
-    # the slot's key and never reads the tree, and its put with force names that
-    # revision's hash as the new revision's only ancestor: where the tree does
-    # not name it the new revision is a root and the leaves there stay as
-    # conflicts (fixture: writes).
+    # A file saved on a device names the revision the plugin's path read gives
+    # and its put with force names that revision's hash as the new revision's
+    # only ancestor: where the tree does not name it the new revision is a root
+    # and the leaves there stay as conflicts. Where the save names none, PouchDB
+    # attaches the put below a winner the adapter kept deleted, or answers a
+    # conflict (fixture: writes, the save over each starting state).
     entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)
     backend, storage = await seeded(entry, tmp_path)
     try:
-        device = entry["idb"]["write"]
-        tree = backend._store._tree("n.md")
+        device = entry["idb"]["save"]
+        try:
+            base = backend._store.put_base("n.md", "n.md")[0]
+        except ValueError:
+            base = REFUSED
         if device["base"] is None:
-            assert tree is None or backend._store.raw_get("n.md") is None
+            # No document, a document the put is refused over, or one whose
+            # winner the adapter kept deleted: the base put_base returns for that
+            # is marked so, and names no revision the save gave.
+            assert base is None or base is REFUSED or base.get("_deleted") is True
         else:
-            # A raw get finds the winning body by the name the adapter stored.
-            body = backend._store.raw_get("n.md")
-            assert (body["_id"], body["_rev"]) == (device["base"]["id"], device["base"]["rev"])
+            assert base is not None and base is not REFUSED
+            assert (base["_id"], base["_rev"]) == (device["base"]["id"], device["base"]["rev"])
         if name in UNWRITABLE:
             assert device["value"]["ok"] is False
             with pytest.raises(StorageError) as refused:
@@ -825,8 +836,8 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
             assert storage.put_calls == []
             return
         if name in BROKEN_DEVICE:
-            assert entry["idb"]["write"]["value"]["status"] == 500
-            assert entry["level"]["write"]["unsettled"] is True
+            assert entry["idb"]["save"]["value"]["status"] == 500
+            assert entry["level"]["save"]["unsettled"] is True
             with pytest.raises(StorageError) as refused:
                 await backend.write_note("n.md", "body", create=True, overwrite=True)
             assert refused.value.diagnostic.code is DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVISION
@@ -885,7 +896,6 @@ async def test_a_note_two_leaves_name_alike_is_listed_and_read_as_the_plugin_rea
     # gives the live body. The peer lists it and reads it the same way; its writer's raw
     # get still finds no base, and a write that names no revision conflicts on a device.
     entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == "nonfinite-hash-and-null-tombstone")
-    assert (entry["idb"]["write"]["base"], entry["idb"]["write"]["value"]["status"]) == (None, 409)
     backend, _ = await seeded(entry, tmp_path)
     try:
         assert [(meta["path"], meta["rev"]) for meta in await backend.list_notes()] == [("n.md", "1-Infinity")]
@@ -893,6 +903,7 @@ async def test_a_note_two_leaves_name_alike_is_listed_and_read_as_the_plugin_rea
         assert (note["rev"], note["text"]) == ("1-Infinity", "")
         assert await backend.get_meta("n.md") == note["meta"]
         assert await backend.read_text_note("n.md") is not None
+        # The plugin's writer of a deletion still reads a raw get, which answers deleted.
         assert backend._store.raw_get("n.md") is None
     finally:
         await backend.close()
@@ -1130,6 +1141,39 @@ async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_i
         assert await backend.read_note("m.md") is None
     finally:
         await backend.close()
+
+
+@pytest.mark.parametrize("state, drawn", [("absent", "uniform"), ("live", "uuid"), ("tombstone", "uuid"),
+                                          ("unreadable tombstone", "uniform")])
+async def test_the_id_of_a_revision_is_drawn_as_the_device_draws_it(tmp_path, monkeypatch, state, drawn):
+    # Where a save carries a base, PouchDB names the revision by a uuid; where its put carries
+    # none, PouchDB hashes the document, which the peer does not hold: it draws uniformly there.
+    # The journal's own name is drawn uniformly in every case, after the revision.
+    draws = []
+    monkeypatch.setattr(storage_journal.secrets, "token_hex",
+                        lambda length: draws.append("uniform") or "a" * 32)
+    monkeypatch.setattr(storage_journal.uuid, "uuid4",
+                        lambda: draws.append("uuid") or types.SimpleNamespace(hex="b" * 32))
+    backend, storage = await write_backend(tmp_path)
+    try:
+        if state == "live":
+            await backend.write_note("n.md", "old", create=True)
+            draws.clear()
+            storage.put_calls.clear()
+        elif state == "tombstone":
+            backend._store.apply_journal("seed", {}, [
+                {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md", "children": [],
+                 "_deleted": True, "_revisions": {"start": 2, "ids": ["b", "a"]}}])
+        elif state == "unreadable tombstone":
+            backend._store.apply_journal("seed", {}, [
+                {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md", "children": ["h:missing"],
+                 "_deleted": True, "_revisions": {"start": 2, "ids": ["b", "a"]}}])
+        await backend.write_note("n.md", "new", create=True, overwrite=True)
+    finally:
+        await backend.close()
+    record = published_records(storage)[0]
+    assert draws[0] == drawn and draws[1:] == ["uniform"]
+    assert record["_rev"].split("-", 1)[1] == ("a" if drawn == "uniform" else "b") * 32
 
 
 def store_tree(backend, doc_id, tree):
