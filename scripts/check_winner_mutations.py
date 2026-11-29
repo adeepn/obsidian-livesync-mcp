@@ -585,6 +585,9 @@ MUTATIONS = {
     'refusal-names-a-missing-body': ('journal_store',
         '            if served is None:\n                raise NoteDecodeError(PublicDiagnostic(\n',
         '            if True:\n                raise NoteDecodeError(PublicDiagnostic(\n'),
+    # An integer a device's numbers cannot hold exactly is the double they hold.
+    'integers-kept-exact': ('wire_encoding',
+        '            return int(number) if math.isfinite(number) else None\n', '            return item\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),

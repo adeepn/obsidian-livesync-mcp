@@ -26,10 +26,24 @@ def json_stringify(value: object) -> str:
 
 def json_values(value):
     """The value as a device's JSON carries it (``JSON.stringify``): a number that
-    is not finite is null. The walk keeps its own stack: a document nested as
-    deep as its decoder admits."""
+    is not finite is null, and an integer a device's numbers cannot hold exactly
+    is the double it holds, null beyond every one of them. The walk keeps its
+    own stack: a document nested as deep as its decoder admits."""
     def carried(item):
-        return None if isinstance(item, float) and not math.isfinite(item) else item
+        if isinstance(item, bool):
+            return item
+        if isinstance(item, float):
+            return item if math.isfinite(item) else None
+        if isinstance(item, int):
+            # A device holds a number as a double: its JSON.parse rounds an integer to
+            # the nearest one, and gives Infinity beyond every double, which its
+            # JSON.stringify writes null.
+            try:
+                number = float(item)
+            except OverflowError:
+                return None
+            return int(number) if math.isfinite(number) else None
+        return item
 
     if not isinstance(value, (dict, list)):
         return carried(value)

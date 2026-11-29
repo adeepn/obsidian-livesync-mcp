@@ -1676,3 +1676,26 @@ async def test_a_deleted_note_whose_legacy_chunk_is_missing_or_unreadable_is_no_
         assert storage.put_calls == []
     finally:
         await backend.close()
+
+
+# -- An integer a device's numbers cannot hold exactly --------------------------
+
+
+@pytest.mark.parametrize("given, written", [(2**53 + 1, 2**53), (2**53 + 3, 2**53 + 4), (2**60 + 1, 2**60),
+                                           (2**53, 2**53), (10**20, 10**20), (10**400, None)])
+async def test_an_integer_a_devices_numbers_cannot_hold_is_written_as_the_double_they_hold(tmp_path, given, written):
+    # A device holds a number as a double: its JSON.parse rounds an integer to the nearest
+    # one and gives Infinity beyond every double, which JSON.stringify writes null. The
+    # journal's decoder reads a number as a device does, so a record published with the
+    # integer exact did not read back as it was written: the publication was uploaded and
+    # then reported as of unknown outcome, and not applied here.
+    backend, storage = await write_backend(tmp_path)
+    try:
+        result = await backend.write_note("n.md", "x", create=True, mtime=given)
+        record = parse_journal(inflate_journal(storage.put_calls[-1][1])).docs[0]
+        assert len(storage.put_calls) == 1 and record["mtime"] == written
+        assert isinstance(record["mtime"], int if written is not None else type(None))
+        assert backend._store.winner("n.md")["mtime"] == written
+        assert result["mtime"] == (written if written is not None else 0)
+    finally:
+        await backend.close()
