@@ -136,8 +136,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   record's — and any other value is ignored; the stored body keeps the
   record's own members. An object of the record is converted as
   JavaScript converts it through that prototype: with null the conversion
-  fails and the batch is refused, with an array it is a join; attachments
-  the record reads there are not stored with the body. The peer had kept the member in the stored body,
+  fails and the batch is refused, with an array it is a join — unless a
+  member named `join` is no function, as any member of a record is — over
+  the length the chain gives, refused where the engine refuses it; a
+  member named like one of `Object.prototype`'s is kept as a member, as
+  the database's tables of special keys are plain objects; attachments
+  the record reads there are not stored with the body. The conversion
+  walks over a stack of its own. The peer had kept the member in the stored body,
   so an entry's eden held a chunk the device does not hold, or a null
   member the device never sees, and a file save named a base over it
   where the device names none, or the other way round.
