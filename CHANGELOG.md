@@ -57,10 +57,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Hold a document, revision or attachment-digest name that carries a lone
   UTF-16 unit, as a device holds it; the state file stores such a key with its
   units spelled out.
-- Give every new revision the base a device's `put` takes its revision from,
-  as a device does when a file appears over an existing entry: the plugin
-  reads it with a raw `get`, which does not read the tree. Over a
-  revision-deleted winner PouchDB attaches the write below the tombstone.
+- Give every new revision the base a device's file save names, as a device
+  does when a file is saved over an existing entry: the revision the
+  plugin's path read gives, which does not read the tree, carried into the
+  `put`. Where the save names none, PouchDB attaches the write below a
+  winner the adapter kept deleted; a deletion takes the object a raw `get`
+  returns.
   Where the tree does not name the base's revision (`2-7` for the hash `7`),
   the new revision is a root above the hash it spells, as it is on a device;
   the leaves there stay as conflicts and a read with the chain succeeds
@@ -113,13 +115,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hash beyond every double — which the plugin reads, copies, moves and
   writes to its vault. The oracle executes the plugin's own read for every
   document of every case.
+- Name the base of a write as a file save names it: the revision the
+  plugin's path read gives, carried into the put. Over a note two leaves
+  name alike the save publishes a child of the kept revision, where the
+  peer refused the write; over a revision tombstone the new revision is
+  named by a uuid, as a save's is, where the peer drew it as a hash. The
+  oracle executes the save over every starting state, beside the legacy
+  write a raw `get` bases.
 - Stop at the first stored document of an ignore file's names in the S3
   journal backend, as the CouchDB backend does and as a device has one
   file. One that is deleted or cannot be read is an absent ignore file;
   rules stored under the name a release before the prefix used no longer
   come back into force.
 - Name the revision of a forced put by a uuid, as pouchdb-utils `rev` does
-  over a base a raw `get` handed: over a leaf whose id lies below every uuid a
+  over a base a file save names: over a leaf whose id lies below every uuid a
   device's write always wins, where an id drawn from every hex string could
   lose. Where the plugin's put names no revision and PouchDB hashes the
   device's own document, the peer draws the id.

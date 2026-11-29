@@ -64,10 +64,10 @@ the other records of a batch with one refused member). A compact chunk record is
 received as the chunk document a device's decoder makes of it: a chunk the
 state holds is kept as it is, and two records for one chunk in a file refuse
 the file. A chunk is held as a document; no file is written for it. Every new revision
-the peer publishes takes the base a device's write takes, the plugin's raw
-`get` of the note, and descends from the revision it spells: over a
-revision-deleted winner too, and where the tree does not name that revision,
-as a new root above its hash ([peer limits](peer-limitations.md), the slot a
+the peer publishes takes the base a device's file save takes, the revision
+the plugin's path read gives, and descends from it: over a revision-deleted
+winner too, and where the tree does not name that revision, as a new root
+above its hash. A deletion takes the object a raw `get` returns ([peer limits](peer-limitations.md), the slot a
 body is stored in). A successful write confirms publication, not that it will
 remain the winner.
 Sibling revisions remain available to LiveSync's conflict UI in Obsidian for
