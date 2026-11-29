@@ -123,9 +123,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it as a hash. The content of a deleted entry reads as the plugin reads
   it, which decodes nothing, and a document the plugin's path read returns
   nothing for, a leaf or a type it does not know, is one no revision is
-  named over; so is an entry whose eden holds a null member, which the
-  plugin's read of it fails on. The oracle executes the save over every
-  starting state, beside the legacy write a raw `get` bases.
+  named over; so is an entry whose eden holds a null member, on a legacy
+  or untyped body as on any other: the plugin's read projects every
+  member's data before it asks for a chunk. A string eden is indexed by
+  its UTF-16 code units, as JavaScript indexes it. The oracle executes
+  the save over every starting state, beside the legacy write a raw `get`
+  bases.
 - Retire the source of a rename over the object a raw `get` returns, as a
   device deletes a file that is gone. Where that object is no live note
   the source stays, as it stays on a device; the destination is saved
