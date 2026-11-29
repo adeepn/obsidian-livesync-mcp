@@ -551,7 +551,9 @@ try {
       return {_id: 'n.md', path: 'n.md', type: 'plain', children: [], ctime: 1, mtime: 2, size: 1, eden: {},
         ...(base ? {_rev: base._rev} : {})};
     }
-    if (!base || base.type === 'leaf') {
+    // deleteDBEntryByPath marks a legacy note as revision-deleted and a plain or new note as
+    // deleted; a leaf, or a type it does not know, is left as it is and nothing is written.
+    if (!base || !( !base.type || base.type === 'notes' || base.type === 'newnote' || base.type === 'plain')) {
       return null;
     }
     if (!base.type || base.type === 'notes') base._deleted = true;
@@ -1363,6 +1365,24 @@ try {
       _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
     'tombstone-missing-chunk': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: ['h:u'],
       _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // A chunk of the entry's eden is taken as it is, before anything is read by key.
+    'tombstone-eden-chunk': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: ['h:u'],
+      eden: {'h:u': {data: 5}}, _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // A held chunk that is followed by a missing one: the read fails on the second.
+    'tombstone-encrypted-then-missing-chunk': [[{_id: 'h:e', _rev: '1-e', type: 'leaf', data: 'enc'},
+      {_id: 'n.md', _rev: '2-b', type: 'newnote', path: 'n.md', children: ['h:e', 'h:u'],
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // A legacy note is metadata with no children; it reads whatever it holds.
+    'legacy-deleted-without-data': [[{_id: 'n.md', _rev: '2-b', type: 'notes', path: 'n.md', deleted: true,
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // A type the plugin's path read returns nothing for, at a note's id: the save names no
+    // revision, and PouchDB answers a conflict over a document it does not keep deleted.
+    ...Object.fromEntries(['unknown', 'leaf'].flatMap(kind => [
+      [`deleted-${kind}-type`, [[{_id: 'n.md', _rev: '2-b', type: kind === 'leaf' ? 'leaf' : 'weird', path: 'n.md',
+        deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]]],
+      [`tombstone-${kind}-type`, [[{_id: 'n.md', _rev: '2-b', type: kind === 'leaf' ? 'leaf' : 'weird', path: 'n.md',
+        _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]]],
+    ])),
     // A tree whose root is not a first revision: a device stemmed the chain above it.
     'high-root': [[{_id: 'n.md', _rev: '2-x', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 2, ids: ['x']}}]],

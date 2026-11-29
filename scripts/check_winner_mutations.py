@@ -457,8 +457,11 @@ MUTATIONS = {
     # A file save names the revision the plugin's path read gives; where it names none,
     # PouchDB attaches the put below a winner the adapter kept deleted.
     'save-base-ignores-the-path-read': ('journal_store',
-        '        served = self.winner(doc_id)\n        if served is not None:\n',
-        '        served = None\n        if served is not None:\n'),
+        '        served = self.winner(doc_id)\n        if served is not None and _path_readable(served):\n',
+        '        served = None\n        if served is not None and _path_readable(served):\n'),
+    'save-base-ignores-the-type-admission': ('journal_store',
+        '        if served is not None and _path_readable(served):\n',
+        '        if served is not None:\n'),
     'save-base-names-no-revision': ('journal_store',
         '                return served, False\n            if self._content_reads(served):\n',
         '                return served, True\n            if self._content_reads(served):\n'),

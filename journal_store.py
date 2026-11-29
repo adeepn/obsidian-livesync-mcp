@@ -978,13 +978,16 @@ class JournalStore:
         this is not.
 
         The base is the entry the read returns, attachments as stubs; over a
-        shared slot it is the body another document left there.
+        shared slot it is the body another document left there. The read
+        returns nothing for a leaf or a type it does not know
+        (:meth:`winner` serves those to the peer's own callers), and such a
+        document is one the save names no revision for.
         """
         tree = self._tree(doc_id)
         if tree is None:
             return None, True
         served = self.winner(doc_id)
-        if served is not None:
+        if served is not None and _path_readable(served):
             if not (_js_truthy(served.get("_deleted")) or _js_truthy(served.get("deleted"))):
                 return served, False
             if self._content_reads(served):
@@ -1326,6 +1329,15 @@ def _dump_doc(doc: dict) -> str:
     # Retain local handling of replayed numeric overflows for note isolation;
     # strict wire publication validation belongs in serialize_journal.
     return escape_json_surrogates(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+
+
+def _path_readable(doc: dict) -> bool:
+    """Whether the plugin's path read returns a document for this body
+    (``getDBEntryMetaByPath``): nothing for a leaf or for a type it does not
+    know; an untyped body and a legacy note as metadata typed ``plain`` with
+    no children."""
+    kind = doc.get("type")
+    return not _js_truthy(kind) or kind in ("notes", "newnote", "plain")
 
 
 def _named(tree, rev: object) -> bool:

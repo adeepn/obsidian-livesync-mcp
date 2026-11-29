@@ -487,7 +487,9 @@ def test_fixture_receives_through_the_published_database():
         "branch-shared-base-two-roots", "branch-shared-base-live", "slot-collision-deep",
         "slot-collision-named-tombstone", "slot-collision-tombstone", "numeric-hash",
         "missing-body", "padded-tombstone", "colon-tombstone", "missing-tombstone",
-        "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk", "high-root",
+        "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk",
+        "tombstone-eden-chunk", "tombstone-encrypted-then-missing-chunk", "legacy-deleted-without-data",
+        "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
         "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
         "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
@@ -544,13 +546,26 @@ def test_fixture_receives_through_the_published_database():
     # its chunks are taken as stored — one held with data that does not decode reads, a missing
     # one does not.
     hashed_writes = {"idb": ["absent", "colon-tombstone", "missing-tombstone", "tombstone-without-children",
-                             "tombstone-missing-chunk", "double-limit-tombstone"],
+                             "tombstone-missing-chunk", "tombstone-encrypted-then-missing-chunk",
+                             "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"],
                      "level": ["absent", "missing-tombstone", "tombstone-without-children",
-                               "tombstone-missing-chunk", "double-limit-tombstone"]}
+                               "tombstone-missing-chunk", "tombstone-encrypted-then-missing-chunk",
+                               "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"]}
+    # The content of a deleted entry reads as the plugin reads it: its children are spread, its
+    # chunks of eden are taken first, and its other chunks are taken as stored — one held with
+    # data that does not decode reads, a missing one after a held one does not; a legacy note
+    # reads whatever it holds. A leaf or a type the plugin does not know is no entry for its
+    # path read: over a document the adapter does not keep deleted the save conflicts, over a
+    # revision tombstone it goes without a revision.
     saves = {entry["name"]: entry["idb"]["save"] for entry in FIXTURE["writes"]}
-    assert [saves[name]["base"] for name in ("tombstone-without-children", "tombstone-undecodable-chunk",
-                                             "tombstone-missing-chunk")] == [
-        None, {"id": "n.md", "rev": "2-b"}, None]
+    named = {"id": "n.md", "rev": "2-b"}
+    assert [(saves[name]["base"], saves[name]["value"]["ok"]) for name in (
+        "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk",
+        "tombstone-eden-chunk", "tombstone-encrypted-then-missing-chunk", "legacy-deleted-without-data",
+        "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type")] == [
+        (None, True), (named, True), (None, True), (named, True), (None, True), (named, True),
+        (None, False), (None, True), (None, False), (None, True)]
+    assert all(saves[name]["value"]["status"] == 409 for name in ("deleted-unknown-type", "deleted-leaf-type"))
     for adapter in ("idb", "level"):
         assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
                 if (value := entry[adapter][op].get("value")) and value["ok"] and value["ids"]["hashed"]] == [
@@ -753,7 +768,11 @@ UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVI
               "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
-              }
+              # The plugin's path read returns nothing for a leaf or a type it does not know,
+              # so the save names no revision, and PouchDB answers a put without one over a
+              # document the adapter does not keep deleted with a conflict.
+              "deleted-unknown-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              "deleted-leaf-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -762,7 +781,7 @@ BROKEN_DEVICE = {"exponent-tombstone", "exponent-tombstone-chain"}
 # A device marks an object that is not a live note too, another document's tombstone
 # in a shared slot included; the peer deletes live notes only (docs/peer-limitations.md,
 # deletion policy).
-NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone"}
+NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone", "legacy-deleted-without-data"}
 # A deletion over a body that carries another path than its own document's: the plugin puts
 # that object as it is, a record its own rebuild check rejects; the peer refuses it.
 FOREIGN_DELETION = {"slot-collision-named-tombstone", "tie-below-every-uuid", "tie-inside-the-uuids",
@@ -1152,6 +1171,48 @@ async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_i
         assert await backend.read_note("m.md") is None
     finally:
         await backend.close()
+
+
+@pytest.mark.parametrize("state", ["mixed", "tombstone-without-children", "unknown-type"])
+async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_path, state):
+    # The destination of a copy or a rename is a file saved over whatever the destination
+    # path holds: the same base a save names there, whatever the source is.
+    seeds = {
+        "mixed": [{'_id': 'n', '_rev': '1-x', 'type': 'plain', 'path': 'n.md', 'children': [],
+                   '_revisions': {'start': 1, 'ids': [float('inf')]}},
+                  {'_id': 'n.md', '_rev': '1-null', 'type': 'plain', 'path': 'n.md', 'children': [],
+                   '_deleted': True, '_revisions': {'start': 1, 'ids': ['null']}}],
+        "tombstone-without-children": [{'_id': 'n.md', '_rev': '2-b', 'type': 'plain', 'path': 'n.md',
+                                        '_deleted': True, '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
+        "unknown-type": [{'_id': 'n.md', '_rev': '2-b', 'type': 'weird', 'path': 'n.md',
+                          '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
+    }[state]
+    for operation in ("copy", "rename"):
+        backend, storage = await write_backend(tmp_path / operation)
+        try:
+            await backend.write_note("keep.md", "text", create=True)
+            backend._store.apply_journal("seed", {}, seeds)
+            if state == "unknown-type":
+                with pytest.raises(ValueError) as refused:
+                    backend._store.put_base("n.md", "n.md")
+                assert refused.value.diagnostic.code is DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY
+                storage.put_calls.clear()
+                with pytest.raises(StorageError):
+                    await getattr(backend, f"{operation}_note")("keep.md", "n.md", overwrite=True)
+                assert storage.put_calls == []
+                continue
+            base, revisionless = backend._store.put_base("n.md", "n.md")
+            storage.put_calls.clear()
+            await getattr(backend, f"{operation}_note")("keep.md", "n.md", overwrite=True)
+            record = next(record for record in parse_journal(inflate_journal(storage.put_calls[0][1])).docs
+                          if record["_id"] == "n.md")
+            # A copy publishes one record; a rename also retires its source, over the object a
+            # raw get returns.
+            assert len(parse_journal(inflate_journal(storage.put_calls[0][1])).docs) == (1 if operation == "copy" else 2)
+            assert record["_rev"].split("-", 1)[1] != base["_rev"].split("-", 1)[1]
+            assert bool(named_as_a_uuid(record["_rev"])) is (not revisionless)
+        finally:
+            await backend.close()
 
 
 @pytest.mark.parametrize("state, drawn", [("absent", "uniform"), ("live", "uuid"), ("tombstone", "uuid"),
