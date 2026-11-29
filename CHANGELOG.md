@@ -129,6 +129,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its UTF-16 code units, as JavaScript indexes it. The oracle executes
   the save over every starting state, beside the legacy write a raw `get`
   bases.
+- Project a record's own `__proto__` member as the database's argument
+  clone does: it never survives as a member. An object or null for it is
+  the prototype the record is read through while the receive runs — a
+  deletion flag, a revision chain or children named there are the
+  record's — and any other value is ignored; the stored body keeps the
+  record's own members. The peer had kept the member in the stored body,
+  so an entry's eden held a chunk the device does not hold, or a null
+  member the device never sees, and a file save named a base over it
+  where the device names none, or the other way round.
 - Retire the source of a rename over the object a raw `get` returns, as a
   device deletes a file that is gone. Where that object is no live note
   the source stays, as it stays on a device; the destination is saved
