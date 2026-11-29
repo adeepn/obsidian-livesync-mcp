@@ -485,7 +485,8 @@ def test_fixture_receives_through_the_published_database():
     assert len(FIXTURE["base64"]) == 34 and sum(vector["ok"] for vector in FIXTURE["base64"]) == 18
     assert [entry["name"] for entry in FIXTURE["writes"]] == [
         "absent", "live", "logical-deletion", "revision-tombstone", "untyped", "conflicted",
-        "tombstone-above-deletion", "colon-revision", "slot-collision", "ordinary-field", "ordinary-overflow-field", "slot-collision-groups",
+        "tombstone-above-deletion", "colon-revision", "slot-collision", "slot-collision-ctime",
+        "ordinary-field", "ordinary-overflow-field", "slot-collision-groups",
         "repeated-hash-chain", "repeated-hash-ancestors", "branch-shared-base",
         "branch-shared-base-two-roots", "branch-shared-base-live", "slot-collision-deep",
         "slot-collision-named-tombstone", "slot-collision-tombstone", "numeric-hash",
@@ -615,7 +616,7 @@ def test_fixture_receives_through_the_published_database():
     # revision-deleted winner whose name holds a colon carries the revision on the level
     # core, which read it back, and names none on IDB.
     assert [entry["name"] for entry in FIXTURE["writes"] if entry["idb"] != entry["level"]] == [
-        "colon-revision", "slot-collision", "slot-collision-deep", "slot-collision-named-tombstone",
+        "colon-revision", "slot-collision", "slot-collision-ctime", "slot-collision-deep", "slot-collision-named-tombstone",
         "slot-collision-tombstone", "colon-tombstone", "exponent-tombstone", "exponent-tombstone-chain",
         "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
         "nonfinite-hash-and-null-tombstone"]
@@ -959,10 +960,13 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         else:
             # A deletion, or a body another document's tombstone left in the winner's slot.
             assert await backend.read_note("n.md") is None
-        if name == "slot-collision":
+        if name in ("slot-collision", "slot-collision-ctime"):
             # A device builds the new document from the file alone: of the entry
-            # the path read gave over the shared slot nothing is kept but the revision.
+            # the path read gave over the shared slot nothing is kept but the revision —
+            # nor its creation time, where the body has one: the peer has no file to read
+            # one from and takes the save's time, as for a new note.
             assert "mark" not in record and record["ctime"] == result["ctime"]
+            assert record["ctime"] == record["mtime"]
     finally:
         await backend.close()
 

@@ -1422,6 +1422,10 @@ try {
     'colon-revision': [[{_id: 'n.md', _rev: '1-a:b', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 1, ids: ['a:b']}}]],
     'slot-collision': [[{...A, _id: 'n.md', path: 'n.md'}, {...B, _id: 'n.md::1-x', path: 'n.md::1-x'}]],
+    // The same two documents, the body the path read gives carrying a creation time of its
+    // own: a save takes its creation time from the file, which the peer does not have, so it
+    // takes the save's time, not that of another document's body.
+    'slot-collision-ctime': [[{...A, _id: 'n.md', path: 'n.md', ctime: 5}, {...B, _id: 'n.md::1-x', path: 'n.md::1-x', ctime: 6}]],
     // A member no document of the plugin's carries: the save, the copy and the rename write
     // their document from the file alone and leave it out; the deletion puts the object as it
     // is, and the journal has null for a number beyond every double.
