@@ -204,7 +204,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keeps it as its record arrived, and the record published over it carries
   `null`, as `JSON.stringify` makes of it. The peer had refused to publish
   over such a note. The answer to a write is built from the published
-  record.
+  record. Write an integer a device's numbers cannot hold exactly as the
+  double it holds: the journal's decoder reads a number as a device does,
+  so a record published with it exact — a time given so — did not read
+  back as written, and the publication was uploaded and then reported as
+  of unknown outcome.
 - Drop the text verdict the peer caches for the document a replaced slot
   decodes to, with the verdict of the document written: the two read one
   slot, and a note that had become text was still answered as non-text.

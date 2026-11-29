@@ -77,7 +77,9 @@ the peer holds them (it does not split the content again, so a legacy body's
 source as they are: a source without one of them, a legacy or an untyped
 body, gives a destination without it, where a device would read it from the
 file. A number beyond every double in a stored body is
-written `null`, as `JSON.stringify` writes it. A deletion takes the object a raw `get` returns ([peer limits](peer-limitations.md), the slot a
+written `null`, as `JSON.stringify` writes it, and an integer a device's
+numbers cannot hold exactly — a time given so, or one an earlier release
+stored — as the double it holds. A deletion takes the object a raw `get` returns ([peer limits](peer-limitations.md), the slot a
 body is stored in). A successful write confirms publication, not that it will
 remain the winner.
 Sibling revisions remain available to LiveSync's conflict UI in Obsidian for
