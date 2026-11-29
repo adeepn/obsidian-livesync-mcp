@@ -2001,7 +2001,8 @@ class TestArgumentClone:
         eden, members = cloned["eden"], cloned["list"]
         assert eden.get("__proto__", UNDEFINED) is UNDEFINED and eden.prototype is None
         assert members[0].prototype == [] and members[0].get("length") == 0.0
-        assert members[1].prototype is None
+        from revision_tree import _STANDARD
+        assert members[1].prototype is _STANDARD
         # Own members only reach JSON, as the stored body is made of them.
         assert _json_stringify(cloned) == '{"_id":"n","eden":{"x":1},"list":[{},{}]}'
         # The record as it arrived is left as it was.

@@ -344,7 +344,7 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
         "number-exponent-overflow", "number-negative-exponent-overflow", "number-nested-overflow",
         "nonfinite-hash-and-null-tombstone", "messy-45", "messy-50"]
     # Every other case, refused files included: the unmodified memory adapter holds the same.
-    assert len(FIXTURE["cases"]) == 638
+    assert len(FIXTURE["cases"]) == 650
     # A revision hash beyond every double. Its name is spelled while the batch runs; the tree
     # is stored as JSON, where the number is null, and the winner is named from the stored
     # tree afterwards. A raw get finds the body by the stored name, a read with the chain
@@ -494,7 +494,7 @@ def test_fixture_receives_through_the_published_database():
         "logical-deletion-proto-eden-array", "logical-deletion-proto-eden-null",
         "logical-deletion-proto-eden-null-legacy", "logical-deletion-proto-eden-null-untyped",
         "logical-deletion-proto-eden-null-beside-x", "logical-deletion-proto-eden-object",
-        "tombstone-proto-eden-array", "tombstone-proto-eden-null",
+        "tombstone-proto-eden-array", "tombstone-proto-eden-null", "logical-deletion-proto-attachments",
         "tombstone-encrypted-then-missing-chunk",
         "legacy-deleted-without-data",
         "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type", "high-root",
@@ -809,7 +809,7 @@ NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone", "legacy-d
             "logical-deletion-proto-eden-array", "logical-deletion-proto-eden-null",
             "logical-deletion-proto-eden-null-legacy",
             "logical-deletion-proto-eden-null-untyped", "logical-deletion-proto-eden-null-beside-x",
-            "logical-deletion-proto-eden-object"}
+            "logical-deletion-proto-eden-object", "logical-deletion-proto-attachments"}
 # A deletion over a body that carries another path than its own document's: the plugin puts
 # that object as it is, a record its own rebuild check rejects; the peer refuses it.
 FOREIGN_DELETION = {"slot-collision-named-tombstone", "tie-below-every-uuid", "tie-inside-the-uuids",

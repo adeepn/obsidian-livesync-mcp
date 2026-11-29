@@ -1181,6 +1181,24 @@ try {
     ['proto-attachment-stub', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":{"a":{"content_type":"text/plain","data":"YQ==","__proto__":{"stub":true}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
     ['proto-attachment-data', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":{"a":{"content_type":"text/plain","__proto__":{"data":"YQ=="}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
     ['proto-string-value', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":"x","_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    // The object a record read through is converted as JavaScript converts it: with a null
+    // prototype there is no toString and the conversion fails; with an array for one it is
+    // Array.prototype's, a join over the length and the elements the chain gives; an own or
+    // inherited member named toString is no function and fails it the same way.
+    ['proto-hash-null', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":null}]}}\n']],
+    ['proto-hash-array', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":["x"]}]}}\n']],
+    ['proto-hash-array-three', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":["x",null,3]}]}}\n']],
+    ['proto-hash-length-and-element', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":2,"0":"a"}]}}\n']],
+    ['proto-hash-to-string', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":{"toString":5}}]}}\n']],
+    ['proto-start-null', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":{"__proto__":null},"ids":["b"]}}\n']],
+    ['own-to-string-hash', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"toString":5}]}}\n']],
+    ['own-value-of-hash', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"valueOf":5}]}}\n']],
+    // Attachments the record reads through its prototype: cleanDocs changes them where they
+    // are, on the prototype's container, and the body stored has none of its own.
+    ['proto-attachments', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":{"_attachments":{"a":{"data":"YQ==","content_type":"text/plain"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-attachments-deleted', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_deleted":true,"__proto__":{"_attachments":{"a":{"data":"YQ==","content_type":"text/plain"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-attachments-array', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":{"_attachments":[{"data":"YQ==","content_type":"text/plain"}]},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-attachment-array-stub', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":[{"data":"YQ==","content_type":"text/plain","__proto__":{"stub":true}}],"_revisions":{"start":2,"ids":["b","a"]}}\n']],
     // A chunk record with such a member: saved as a new document, its revision the hash of
     // the record as the database read it.
     ['proto-chunk', ['{"_id":"h:k","_rev":"1-k","type":"leaf","data":"x","__proto__":{"data":"y"}}\n'
@@ -1417,6 +1435,7 @@ try {
     'logical-deletion-proto-eden-object': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":[],"eden":{"__proto__":{"data":null}},"deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
     'tombstone-proto-eden-array': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":["__proto__"],"eden":{"__proto__":[]},"_deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
     'tombstone-proto-eden-null': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":[],"eden":{"__proto__":null},"_deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'logical-deletion-proto-attachments': ['{"_id":"n.md","_rev":"2-b","type":"plain","path":"n.md","children":[],"deleted":true,"__proto__":{"_attachments":{"a":{"data":"YQ==","content_type":"text/plain"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n'],
     // A held chunk that is followed by a missing one: the read fails on the second.
     'tombstone-encrypted-then-missing-chunk': [[{_id: 'h:e', _rev: '1-e', type: 'leaf', data: 'enc'},
       {_id: 'n.md', _rev: '2-b', type: 'newnote', path: 'n.md', children: ['h:e', 'h:u'],

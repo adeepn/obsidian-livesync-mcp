@@ -235,9 +235,50 @@ def _to_string_atom(value) -> str:
         return value
     if isinstance(value, (int, float)):
         return js_number_string(value)
-    if isinstance(value, dict) and "toString" in value:
+    if isinstance(value, dict):
+        if isinstance(value, _Object):
+            return _object_string(value)
+        if "toString" in value:
+            raise RecordRefused("type-error")
+        return "[object Object]"
+
+
+def _object_string(value) -> str:
+    """``String`` of an object as the clone leaves it: ToPrimitive with the
+    default or the string hint, ``valueOf`` then ``toString`` or the other
+    way, and no member of a JSON record is callable.
+
+    ``Object.prototype.valueOf`` gives the object back and is passed over.
+    ``toString`` is looked up through the prototype: where the record or an
+    object on its chain has a member of that name, it is no function and the
+    conversion is a TypeError, as over any own ``toString``; where the chain
+    holds an array, it is ``Array.prototype.toString``, which joins the
+    object as an array-like over the length and the elements the chain gives
+    it; where the prototype is null there is neither, and the conversion is
+    a TypeError too. Otherwise it is ``Object.prototype.toString``.
+    """
+    if dict.__contains__(value, "toString"):
+        raise RecordRefused("type-error")
+    node = value.prototype
+    while node is not None and node is not _STANDARD:
+        if isinstance(node, list):
+            return _join_like(value, node)
+        if dict.__contains__(node, "toString"):
+            raise RecordRefused("type-error")
+        node = node.prototype
+    if node is None:
         raise RecordRefused("type-error")
     return "[object Object]"
+
+
+def _join_like(value, array: list) -> str:
+    """``Array.prototype.join`` over an object whose chain holds ``array``:
+    as many elements as the ``length`` read gives, each read through the
+    chain, null and undefined an empty string, commas between."""
+    length = _number(_get(value, "length"))
+    count = 0 if not math.isfinite(length) else min(max(int(length), 0), 2**53 - 1)
+    return ",".join(_to_string(_get(value, str(index))) if _get(value, str(index)) not in (None, UNDEFINED)
+                    else "" for index in range(count))
 
 
 def _to_string(value) -> str:
@@ -670,28 +711,36 @@ def _own_keys(value) -> list:
 # takes an object or null for a change of the new object's prototype and ignores any other
 # value. So the record the database reads during the receive has that prototype where the
 # record had such a member, and the body it stores, made of own members, has neither.
+_STANDARD = object()
+"""``Object.prototype`` for a prototype: its members are the functions every
+object has (``toString``, ``valueOf``, the rest), none of them a member a
+property read of a record reaches by name; its own ``__proto__`` is null."""
+
+
 class _Object(dict):
-    """A plain object as that clone leaves it: its own members, and the
-    prototype an own ``__proto__`` member set — ``None`` where there was
-    none, there being no member of Object.prototype the port reads. A
-    property read and ``in`` walk the chain; ``Object.keys``, a spread and
-    JSON see own members, as they do of any dictionary."""
+    """A plain object as that clone leaves it: its own members, and its
+    prototype — ``Object.prototype`` (``_STANDARD``) where the record had no
+    own ``__proto__`` member, else the object, the array or the null that
+    member named. A property read and ``in`` walk the chain; ``Object.keys``,
+    a spread and JSON see own members, as they do of any dictionary."""
 
     __slots__ = ("prototype",)
 
-    def __init__(self, members=(), prototype=None):
+    def __init__(self, members=(), prototype=_STANDARD):
         super().__init__(members)
         self.prototype = prototype
 
     def _inherited(self, key):
         node = self.prototype
-        while node is not None:
+        while node is not None and node is not _STANDARD:
             if isinstance(node, _Object):
                 if dict.__contains__(node, key):
                     return dict.__getitem__(node, key)
                 node = node.prototype
             elif isinstance(node, list):
-                # An array for a prototype: its elements and its length.
+                # An array for a prototype: its elements and its length; past it
+                # Array.prototype and Object.prototype, whose functions the port
+                # reaches only where it converts the object.
                 if key == "length":
                     return float(len(node))
                 index = _array_index(key)
@@ -751,19 +800,6 @@ def _cloned(value):
     return root
 
 
-def _alike(record: dict, changes: dict | None = None, drop: str = "") -> dict:
-    """The record with an own member dropped or replaced, as ``cleanDocs``
-    changes it in place: of the same kind, its prototype kept."""
-    copy: dict = _Object() if isinstance(record, _Object) else {}
-    for key, value in record.items():
-        if key != drop:
-            copy[key] = value
-    if isinstance(record, _Object):
-        copy.prototype = record.prototype
-    copy.update(changes or {})
-    return copy
-
-
 # pouchdb-core lib/index.js cleanDocs: the keys an attachment keeps, in its order.
 _ATTACHMENT_KEYS = ("data", "digest", "content_type", "length", "revpos", "stub")
 
@@ -801,15 +837,21 @@ def _prepared(record: dict) -> dict:
         if misnamed:
             raise RecordRefused("attachment-name")
     if _truthy(record.get("_deleted", UNDEFINED)):
-        return _alike(record, drop="_attachments")
+        # delete doc._attachments: an own member only. One the record reads
+        # through its prototype stays where it is and is not stored either.
+        record.pop("_attachments", None)
+        return record
     if not _truthy(attachments) or isinstance(attachments, (bool, int, float)):
         return record
-    if isinstance(attachments, list):
-        return _alike(record, {"_attachments": [_pick(attachment) for attachment in attachments]})
-    if isinstance(attachments, dict):
-        return _alike(record, {"_attachments": {name: _pick(attachments[name]) for name in list(attachments)}})
-    # Elements of a string cannot be assigned; `in` over its characters fails.
-    raise RecordRefused("malformed-attachment")
+    if isinstance(attachments, str):
+        # Elements of a string cannot be assigned; `in` over its characters fails.
+        raise RecordRefused("malformed-attachment")
+    for name in _own_keys(attachments):
+        # doc._attachments[att] = pick(...): onto the container the record reads,
+        # its own or one on its chain, which stays that one's member.
+        attachments[_array_index(name) if isinstance(attachments, list) else name] = _pick(
+            _get(attachments, name))
+    return record
 
 
 def _admit_attachments(info: dict, has_attachment) -> list:
