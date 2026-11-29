@@ -344,7 +344,7 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
         "number-exponent-overflow", "number-negative-exponent-overflow", "number-nested-overflow",
         "nonfinite-hash-and-null-tombstone", "messy-45", "messy-50"]
     # Every other case, refused files included: the unmodified memory adapter holds the same.
-    assert len(FIXTURE["cases"]) == 626
+    assert len(FIXTURE["cases"]) == 638
     # A revision hash beyond every double. Its name is spelled while the batch runs; the tree
     # is stored as JSON, where the number is null, and the winner is named from the stored
     # tree afterwards. A raw get finds the body by the stored name, a read with the chain
@@ -490,7 +490,12 @@ def test_fixture_receives_through_the_published_database():
         "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk",
         "tombstone-eden-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
         "tombstone-legacy-eden-null", "tombstone-untyped-eden-null", "logical-deletion-eden-null",
-        "tombstone-eden-astral", "logical-deletion-eden-astral", "tombstone-encrypted-then-missing-chunk",
+        "tombstone-eden-astral", "logical-deletion-eden-astral",
+        "logical-deletion-proto-eden-array", "logical-deletion-proto-eden-null",
+        "logical-deletion-proto-eden-null-legacy", "logical-deletion-proto-eden-null-untyped",
+        "logical-deletion-proto-eden-null-beside-x", "logical-deletion-proto-eden-object",
+        "tombstone-proto-eden-array", "tombstone-proto-eden-null",
+        "tombstone-encrypted-then-missing-chunk",
         "legacy-deleted-without-data",
         "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
@@ -551,12 +556,12 @@ def test_fixture_receives_through_the_published_database():
     hashed_writes = {"idb": ["absent", "colon-tombstone", "missing-tombstone", "tombstone-without-children",
                              "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
                              "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
-                             "tombstone-encrypted-then-missing-chunk",
+                             "tombstone-proto-eden-array", "tombstone-encrypted-then-missing-chunk",
                              "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"],
                      "level": ["absent", "missing-tombstone", "tombstone-without-children",
                                "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
                                "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
-                               "tombstone-encrypted-then-missing-chunk",
+                               "tombstone-proto-eden-array", "tombstone-encrypted-then-missing-chunk",
                                "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"]}
     # The content of a deleted entry reads as the plugin reads it: its children are spread, its
     # chunks of eden are taken first, and its other chunks are taken as stored — one held with
@@ -787,7 +792,10 @@ UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVI
               "deleted-leaf-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               # The data of every member of the entry's eden is read before its chunks are asked
               # for; a null member fails the read, on a legacy or untyped body as on any other.
-              "logical-deletion-eden-null": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
+              "logical-deletion-eden-null": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              # The database's clone drops an own __proto__ member of the record, so the
+              # entry's eden does not hold the chunk its children name.
+              "logical-deletion-proto-eden-array": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -797,7 +805,11 @@ BROKEN_DEVICE = {"exponent-tombstone", "exponent-tombstone-chain"}
 # in a shared slot included; the peer deletes live notes only (docs/peer-limitations.md,
 # deletion policy).
 NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone", "legacy-deleted-without-data",
-            "logical-deletion-eden-null", "logical-deletion-eden-astral"}
+            "logical-deletion-eden-null", "logical-deletion-eden-astral",
+            "logical-deletion-proto-eden-array", "logical-deletion-proto-eden-null",
+            "logical-deletion-proto-eden-null-legacy",
+            "logical-deletion-proto-eden-null-untyped", "logical-deletion-proto-eden-null-beside-x",
+            "logical-deletion-proto-eden-object"}
 # A deletion over a body that carries another path than its own document's: the plugin puts
 # that object as it is, a record its own rebuild check rejects; the peer refuses it.
 FOREIGN_DELETION = {"slot-collision-named-tombstone", "tie-below-every-uuid", "tie-inside-the-uuids",
@@ -1191,9 +1203,12 @@ async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_i
 
 @pytest.mark.parametrize("state", ["mixed", "tombstone-without-children", "eden-null", "legacy-eden-null",
                                     "unknown-type"])
-async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_path, state):
+async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_path, monkeypatch, state):
     # The destination of a copy or a rename is a file saved over whatever the destination
-    # path holds: the same base a save names there, whatever the source is.
+    # path holds: the same base a save names there, whatever the source is, and the same
+    # draw naming its revision. (A uniform draw happens to be shaped as a uuid one time in
+    # thirty-two, so the draw is told apart by what it returns, not by the id's shape.)
+    monkeypatch.setattr(storage_journal.uuid, "uuid4", lambda: types.SimpleNamespace(hex="b" * 32))
     seeds = {
         "mixed": [{'_id': 'n', '_rev': '1-x', 'type': 'plain', 'path': 'n.md', 'children': [],
                    '_revisions': {'start': 1, 'ids': [float('inf')]}},
@@ -1231,7 +1246,7 @@ async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_pat
             # raw get returns.
             assert len(parse_journal(inflate_journal(storage.put_calls[0][1])).docs) == (1 if operation == "copy" else 2)
             assert record["_rev"].split("-", 1)[1] != base["_rev"].split("-", 1)[1]
-            assert bool(named_as_a_uuid(record["_rev"])) is (not revisionless)
+            assert (record["_rev"].split("-", 1)[1] == "b" * 32) is (not revisionless)
         finally:
             await backend.close()
 

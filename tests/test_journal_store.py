@@ -1980,3 +1980,56 @@ def test_legacy_rows_are_replayed_as_separate_batches_over_the_stored_tree(tmp_p
         assert store.winner("n.md")["_rev"] == "2-y"
     finally:
         store.close()
+
+
+class TestArgumentClone:
+    """The database clones what it is handed (pouchdb-utils ``clone``): an own
+    ``__proto__`` member of a record never survives as one. An object or null
+    for it becomes the prototype the record is read through while the receive
+    runs; any other value is ignored; the body stored has neither."""
+
+    def test_the_shapes_of_a_cloned_record(self):
+        from revision_tree import UNDEFINED, _cloned, _json_stringify
+        record = {"_id": "n", "__proto__": {"_deleted": True}, "eden": {"__proto__": None, "x": 1},
+                  "list": [{"__proto__": []}, {"__proto__": "ignored"}]}
+        cloned = _cloned(record)
+        assert dict(cloned) == {"_id": "n", "eden": {"x": 1}, "list": [{}, {}]}
+        # Read through the prototype it names; `in` sees the chain, the own keys do not.
+        assert cloned.get("_deleted") is True and "_deleted" in cloned
+        assert cloned.get("type", UNDEFINED) is UNDEFINED and "type" not in cloned
+        assert list(cloned) == ["_id", "eden", "list"]
+        eden, members = cloned["eden"], cloned["list"]
+        assert eden.get("__proto__", UNDEFINED) is UNDEFINED and eden.prototype is None
+        assert members[0].prototype == [] and members[0].get("length") == 0.0
+        assert members[1].prototype is None
+        # Own members only reach JSON, as the stored body is made of them.
+        assert _json_stringify(cloned) == '{"_id":"n","eden":{"x":1},"list":[{},{}]}'
+        # The record as it arrived is left as it was.
+        assert record["eden"]["__proto__"] is None and record["__proto__"] == {"_deleted": True}
+
+    def test_a_record_is_read_through_the_prototype_it_names(self, store):
+        # The plugin's decoder and selection read the record as it arrived; the
+        # database reads the clone, where the member is the prototype: a flag
+        # inherited from it marks the leaf, and the stored body carries the
+        # deletion writeDoc writes and no member named __proto__.
+        store.apply_journal(JOURNAL_1, {}, [
+            {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md", "children": [],
+             "__proto__": {"_deleted": True}, "_revisions": {"start": 2, "ids": ["b", "a"]}}])
+        from revision_tree import is_deleted
+        tree = store._tree("n.md")
+        assert winning_rev(tree) == "2-b" and is_deleted(tree, "2-b")
+        stored = json.loads(store._conn.execute(
+            "SELECT doc_json FROM docs WHERE seq_key = ?", (_db_key("n.md::2-b"),)).fetchone()[0])
+        assert stored == {"type": "plain", "path": "n.md", "children": [], "_deleted": True,
+                          "_id": "n.md", "_rev": "2-b"}
+        assert store.raw_get("n.md") is None
+
+    def test_a_member_inherited_during_the_receive_is_not_stored(self, store):
+        # A chunk named only by the prototype: the metadata read of the stored
+        # body sees no children of its own.
+        store.apply_journal(JOURNAL_1, {}, [
+            {"_id": "h:k", "_rev": "1-k", "type": "leaf", "data": "x"},
+            {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md",
+             "__proto__": {"children": ["h:k"]}, "_revisions": {"start": 2, "ids": ["b", "a"]}}])
+        body = store.raw_get("n.md")
+        assert "children" not in body and "__proto__" not in body

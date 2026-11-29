@@ -663,6 +663,107 @@ def _own_keys(value) -> list:
     return []
 
 
+# pouchdb-utils lib/index.js:36-77: the database clones the arguments of every call
+# (toPromise, :94-98), a record handed to bulkDocs included. A plain object comes out as a
+# fresh object with each own member assigned onto it. A member named `__proto__` never
+# survives as one: that assignment reaches Object.prototype's `__proto__` setter, which
+# takes an object or null for a change of the new object's prototype and ignores any other
+# value. So the record the database reads during the receive has that prototype where the
+# record had such a member, and the body it stores, made of own members, has neither.
+class _Object(dict):
+    """A plain object as that clone leaves it: its own members, and the
+    prototype an own ``__proto__`` member set — ``None`` where there was
+    none, there being no member of Object.prototype the port reads. A
+    property read and ``in`` walk the chain; ``Object.keys``, a spread and
+    JSON see own members, as they do of any dictionary."""
+
+    __slots__ = ("prototype",)
+
+    def __init__(self, members=(), prototype=None):
+        super().__init__(members)
+        self.prototype = prototype
+
+    def _inherited(self, key):
+        node = self.prototype
+        while node is not None:
+            if isinstance(node, _Object):
+                if dict.__contains__(node, key):
+                    return dict.__getitem__(node, key)
+                node = node.prototype
+            elif isinstance(node, list):
+                # An array for a prototype: its elements and its length.
+                if key == "length":
+                    return float(len(node))
+                index = _array_index(key)
+                return node[index] if index is not None and index < len(node) else UNDEFINED
+            else:
+                return UNDEFINED
+        return UNDEFINED
+
+    def get(self, key, default=None):
+        if dict.__contains__(self, key):
+            return dict.__getitem__(self, key)
+        inherited = self._inherited(key)
+        return default if inherited is UNDEFINED else inherited
+
+    def __getitem__(self, key):
+        found = self.get(key, UNDEFINED)
+        if found is UNDEFINED:
+            raise KeyError(key)
+        return found
+
+    def __contains__(self, key):
+        return dict.__contains__(self, key) or self._inherited(key) is not UNDEFINED
+
+
+def _cloned(value):
+    """pouchdb-utils ``clone`` of a JSON value, over a stack of its own."""
+    def empty(source):
+        return _Object() if isinstance(source, dict) else []
+
+    if not isinstance(value, (dict, list)):
+        return value
+    root = empty(value)
+    stack = [(value, root)]
+    while stack:
+        source, target = stack.pop()
+        if isinstance(source, list):
+            for member in source:
+                if isinstance(member, (dict, list)):
+                    child = empty(member)
+                    target.append(child)
+                    stack.append((member, child))
+                else:
+                    target.append(member)
+            continue
+        for key, member in source.items():
+            if isinstance(member, (dict, list)):
+                child = empty(member)
+                stack.append((member, child))
+            else:
+                child = member
+            if key == "__proto__":
+                # The setter's own rule: an object or null replaces the prototype.
+                if child is None or isinstance(child, (dict, list)):
+                    target.prototype = child
+            else:
+                target[key] = child
+    return root
+
+
+def _alike(record: dict, changes: dict | None = None, drop: str = "") -> dict:
+    """The record with an own member dropped or replaced, as ``cleanDocs``
+    changes it in place: of the same kind, its prototype kept."""
+    copy: dict = _Object() if isinstance(record, _Object) else {}
+    for key, value in record.items():
+        if key != drop:
+            copy[key] = value
+    if isinstance(record, _Object):
+        copy.prototype = record.prototype
+    copy.update(changes or {})
+    return copy
+
+
 # pouchdb-core lib/index.js cleanDocs: the keys an attachment keeps, in its order.
 _ATTACHMENT_KEYS = ("data", "digest", "content_type", "length", "revpos", "stub")
 
@@ -700,13 +801,13 @@ def _prepared(record: dict) -> dict:
         if misnamed:
             raise RecordRefused("attachment-name")
     if _truthy(record.get("_deleted", UNDEFINED)):
-        return {key: value for key, value in record.items() if key != "_attachments"}
+        return _alike(record, drop="_attachments")
     if not _truthy(attachments) or isinstance(attachments, (bool, int, float)):
         return record
     if isinstance(attachments, list):
-        return {**record, "_attachments": [_pick(attachment) for attachment in attachments]}
+        return _alike(record, {"_attachments": [_pick(attachment) for attachment in attachments]})
     if isinstance(attachments, dict):
-        return {**record, "_attachments": {name: _pick(attachments[name]) for name in list(attachments)}}
+        return _alike(record, {"_attachments": {name: _pick(attachments[name]) for name in list(attachments)}})
     # Elements of a string cannot be assigned; `in` over its characters fails.
     raise RecordRefused("malformed-attachment")
 
@@ -1397,7 +1498,7 @@ def plan_file(records: list, tree_of, limit: int = REVS_LIMIT, has_attachment=No
     absent = [record for record in records if _is_chunk(record) and tree_of(record["_id"]) is None]
     try:
         # selectChunksToSave drops _rev; core's bulkDocs then checks and cleans.
-        infos = [parse_record(_prepared({key: value for key, value in record.items() if key != "_rev"}),
+        infos = [parse_record(_prepared(_cloned({key: value for key, value in record.items() if key != "_rev"})),
                               new_edits=True) for record in absent]
         for info in infos:
             _admit_attachments(info, has_attachment)
@@ -1440,14 +1541,17 @@ def _plan_metadata(records: list, plan: FilePlan, tree_of, limit: int, has_attac
     for record in save:
         if not valid_rev(record["_rev"]):
             raise RecordRefused("invalid-rev")
-    # core's bulkDocs checks every record of the batch before anything is
-    # written, its attachment names and bodies included; a local document is a
-    # member of the batch (lib/index.js:940-1010).
-    prepared = [_prepared(record) for record in save]
+    # bulkDocs hands the batch to the database as clones (_cloned): from here on a
+    # record is the projection of its own `__proto__` members. core checks every
+    # record of the batch before anything is written, its attachment names and
+    # bodies included; a local document is a member of the batch
+    # (lib/index.js:940-1010).
+    cloned = [_cloned(record) for record in save]
+    prepared = [_prepared(record) for record in cloned]
     # _putLocal: a local document cannot arrive with a revision, so the record
     # is refused after the batch; the other records of the batch are still written.
-    local = [record for record in save if is_local_id(record["_id"])]
-    save = [record for record in save if not is_local_id(record["_id"])]
+    local = [record for record in cloned if is_local_id(record["_id"])]
+    cloned = [record for record in cloned if not is_local_id(record["_id"])]
     infos = [parse_record(clean, new_edits=False) for clean in prepared if not is_local_id(clean["_id"])]
     for info in infos:
         _admit_attachments(info, has_attachment)
@@ -1457,7 +1561,7 @@ def _plan_metadata(records: list, plan: FilePlan, tree_of, limit: int, has_attac
         start = _finite(_number(_get(revisions, "start"))) if _truthy(revisions) else 0.0
         return _units(record["_id"]), start
 
-    order = sorted(range(len(save)), key=lambda index: sort_key(save[index]))
+    order = sorted(range(len(cloned)), key=lambda index: sort_key(cloned[index]))
     infos = [infos[index] for index in order]
     fetched = {}
     for doc_id in {info["id"] for info in infos}:

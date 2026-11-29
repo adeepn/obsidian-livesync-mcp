@@ -1165,6 +1165,26 @@ try {
       + '{"_id":"n","_rev":"1-null","type":"plain","path":"n.md","children":[],"_deleted":true,"_revisions":{"start":1,"ids":["null"]}}\n']],
     ['nonfinite-hash-and-infinity-tombstone', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[1e400]}}\n'
       + '{"_id":"n","_rev":"1-y","type":"plain","path":"n.md","children":[],"_deleted":true,"_revisions":{"start":1,"ids":[1e400]}}\n']],
+    // A record with an own member named __proto__, which the database's argument clone
+    // never keeps as one: an object or null for it becomes the prototype the record is read
+    // through during the receive, and the body stored, made of own members, has neither.
+    // Raw frames: in an object literal that member would set the prototype before the
+    // database saw the record.
+    ['proto-deleted', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":{"_deleted":true},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-leaf-type', ['{"_id":"n","_rev":"2-b","path":"n.md","children":[],"__proto__":{"type":"leaf"},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-null', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":null,"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-revisions', ['{"_id":"n","_rev":"2-x","type":"plain","path":"n.md","children":[],"__proto__":{"_revisions":{"start":2,"ids":["b","a"]}}}\n']],
+    ['proto-rev-tree', ['{"_id":"n","_rev":"2-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":2,"ids":["c","a"]},"__proto__":{"_rev_tree":[{"pos":1,"ids":["a",{"status":"available"},[]]}]}}\n']],
+    ['proto-children', ['{"_id":"h:k","_rev":"1-k","type":"leaf","data":"x"}\n{"_id":"n","_rev":"2-b","type":"newnote","path":"n.md","__proto__":{"children":["h:k"]},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-eden-array', ['{"_id":"n","_rev":"2-b","type":"newnote","path":"n.md","children":["__proto__"],"eden":{"__proto__":[]},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-eden-null', ['{"_id":"n","_rev":"2-b","type":"newnote","path":"n.md","children":[],"eden":{"__proto__":null},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-attachment-stub', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":{"a":{"content_type":"text/plain","data":"YQ==","__proto__":{"stub":true}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-attachment-data', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":{"a":{"content_type":"text/plain","__proto__":{"data":"YQ=="}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-string-value', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":"x","_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    // A chunk record with such a member: saved as a new document, its revision the hash of
+    // the record as the database read it.
+    ['proto-chunk', ['{"_id":"h:k","_rev":"1-k","type":"leaf","data":"x","__proto__":{"data":"y"}}\n'
+      + '{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":["h:k"],"_revisions":{"start":2,"ids":["b","a"]}}\n']],
   ];
   for (let index = 0; index < permutations.length; index++) {
     NAMED.push(['perm' + index, permutations[index].map(record => [record])]);
@@ -1387,6 +1407,16 @@ try {
       _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
     'logical-deletion-eden-astral': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: ['1'],
       eden: '\u{1f600}', deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // A deleted entry with an own __proto__ member in its eden: the database's clone drops
+    // it, so the entry's eden holds what else it holds, and the content reads by that.
+    'logical-deletion-proto-eden-array': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":["__proto__"],"eden":{"__proto__":[]},"deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'logical-deletion-proto-eden-null': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":[],"eden":{"__proto__":null},"deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'logical-deletion-proto-eden-null-legacy': ['{"_id":"n.md","_rev":"2-b","type":"notes","path":"n.md","children":["h:gone"],"eden":{"__proto__":null},"deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'logical-deletion-proto-eden-null-untyped': ['{"_id":"n.md","_rev":"2-b","path":"n.md","children":["h:gone"],"eden":{"__proto__":null},"deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'logical-deletion-proto-eden-null-beside-x': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":["x"],"eden":{"__proto__":null,"x":{"data":"YQ=="}}, "deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'logical-deletion-proto-eden-object': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":[],"eden":{"__proto__":{"data":null}},"deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'tombstone-proto-eden-array': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":["__proto__"],"eden":{"__proto__":[]},"_deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
+    'tombstone-proto-eden-null': ['{"_id":"n.md","_rev":"2-b","type":"newnote","path":"n.md","children":[],"eden":{"__proto__":null},"_deleted":true,"_revisions":{"start":2,"ids":["b","a"]}}\n'],
     // A held chunk that is followed by a missing one: the read fails on the second.
     'tombstone-encrypted-then-missing-chunk': [[{_id: 'h:e', _rev: '1-e', type: 'leaf', data: 'enc'},
       {_id: 'n.md', _rev: '2-b', type: 'newnote', path: 'n.md', children: ['h:e', 'h:u'],
