@@ -78,10 +78,9 @@ from livesync_format import (
     canonical_path,
     resolve_content_splitter, resolve_tweak_startup,
     resolve_writer_policy, writer_policy_summary, resolve_ignore_settings,
-    clone_metadata,
+    clone_metadata, moved_metadata, saved_metadata,
     prepare_file_content,
     is_note_document,
-    new_metadata_doc,
     identity_path2id,
     validate_document_identity,
     resolve_path_identity,
@@ -1347,20 +1346,10 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         # A device builds the new document from the file alone; the base gives
         # it nothing but its revision. The note's own stored body is kept for
         # its creation time, as nothing else says when the note was made.
-        if base is None or base["_id"] != doc_id:
-            body = new_metadata_doc(
-                path, children, size,
-                doc_type, stamp, stamp,
-            )
-        else:
-            body = clone_metadata(base)
-            body.pop("deleted", None)
-            body.pop("_deleted", None)
-            body.update(
-                children=children, eden={}, mtime=stamp,
-                size=size, type=doc_type,
-            )
-            body.setdefault("ctime", stamp)
+        body = saved_metadata(
+            None if base is None or base["_id"] != doc_id else base,
+            path=path, children=children, size=size, doc_type=doc_type, mtime_ms=stamp,
+        )
         body.update(_id=doc_id, path=canonical_path(path))
         # The revision the save names is carried into the plugin's put.
         body = self._next_revision(body, base, hashed=revisionless)
@@ -1408,10 +1397,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         self._validate_identity(target, doc_id)
         if target is not None and is_note_document(target) and not overwrite:
             raise NoteExists(f"note already exists: {new_path}")
-        body = clone_metadata(
-            source, _id=doc_id, path=canonical_path(new_path),
-            mtime=int(time.time() * 1000),
-        )
+        body = moved_metadata(source, path=new_path, mtime_ms=int(time.time() * 1000))
+        body["_id"] = doc_id
         return self._next_revision(body, target, hashed=revisionless)
 
     async def rename_note(
@@ -1448,12 +1435,9 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                                 self.sync_max_size_mb) from None
 
         if self._doc_id(path) == self._doc_id(new_path):
-            body = self._next_revision(
-                clone_metadata(
-                    source, path=new_path, mtime=int(time.time() * 1000),
-                ),
-                source,
-            )
+            body = moved_metadata(source, path=new_path, mtime_ms=int(time.time() * 1000))
+            body["_id"] = self._doc_id(path)
+            body = self._next_revision(body, source)
             _, published = self._publish([], [body])
         else:
             body = self._copy_revision(source, new_path, overwrite)

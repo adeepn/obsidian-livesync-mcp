@@ -485,7 +485,7 @@ def test_fixture_receives_through_the_published_database():
     assert len(FIXTURE["base64"]) == 34 and sum(vector["ok"] for vector in FIXTURE["base64"]) == 18
     assert [entry["name"] for entry in FIXTURE["writes"]] == [
         "absent", "live", "logical-deletion", "revision-tombstone", "untyped", "conflicted",
-        "tombstone-above-deletion", "colon-revision", "slot-collision", "slot-collision-groups",
+        "tombstone-above-deletion", "colon-revision", "slot-collision", "ordinary-field", "ordinary-overflow-field", "slot-collision-groups",
         "repeated-hash-chain", "repeated-hash-ancestors", "branch-shared-base",
         "branch-shared-base-two-roots", "branch-shared-base-live", "slot-collision-deep",
         "slot-collision-named-tombstone", "slot-collision-tombstone", "numeric-hash",
@@ -516,8 +516,16 @@ def test_fixture_receives_through_the_published_database():
                 assert attempt["unsettled"] is True and attempt["uncaught"]
                 continue
             result = attempt["value"]
-            assert set(result) == {"ok", "status", "error", "id", "written", "generation", "ancestors",
-                                  "conflicts", "after", "replayed"} | ({"ids"} if result["ok"] else set())
+            # The document the plugin hands the put is kept whole; where the plugin writes
+            # nothing for the state there is none, and nothing was named either.
+            expected = {"ok", "status", "error", "id", "written", "generation", "ancestors",
+                        "conflicts", "after", "replayed"}
+            if result["error"] != "missing":
+                expected.add("document")
+                assert "_id" in result["document"]
+            if result["ok"]:
+                expected.add("ids")
+            assert set(result) == expected
             assert result["ok"] == (result["generation"] is not None)
             assert result["ok"] or result["after"] is None and result["replayed"] is None
             if result["ok"]:
@@ -909,6 +917,15 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         record = published_records(storage)[0]
         assert device["ok"]
         assert record["_id"] == device["id"] == "n.md"
+        # The document the plugin hands the put, member for member: the same members, and the
+        # same values wherever the save's own content and clocks do not give them. A device
+        # builds it from the file alone; a member of the base that is no file's is not carried.
+        # The chunks, the size and the times are the file's, which the oracle's save does not
+        # read: their members are compared, their values are the peer's own.
+        device_doc = device["document"]
+        assert set(record) - {"_rev", "_revisions"} == set(device_doc) - {"_rev"}
+        assert {key: record[key] for key in ("_id", "path", "type")} == {
+            key: device_doc[key] for key in ("_id", "path", "type")}
         # core names the revision by the base's generation plus one (1 over a first
         # revision at 0, a sibling of the base's from 2^53 on). The chain published is
         # the one the plugin then reads back, which at the limit of a double starts
@@ -1003,6 +1020,8 @@ async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
         assert record["_revisions"]["start"] == device["generation"]
         assert record["_revisions"]["ids"][1:] == device["ancestors"]
         assert record["deleted"] is True and "_deleted" not in record
+        # The object the raw get returned, marked: the members the device puts, no more.
+        assert set(record) - {"_rev", "_revisions"} == set(device["document"]) - {"_rev"}
         held = held_as_receiver(backend, device["id"], record["_rev"], device["replayed"])
         assert held is not None, (conflicts_of(backend, device["id"]), backend._store.raw_get(device["id"]))
         if device["id"] != "n.md":
@@ -1488,9 +1507,11 @@ async def test_a_chunk_whose_data_holds_a_lone_utf16_unit_does_not_stop_the_file
 
 
 async def test_a_write_over_a_note_with_a_deep_field_publishes(tmp_path):
-    # A writer copies the note's body before it publishes a new revision. The
-    # copy keeps its own stack too, so a field nested as deep as the decoder
-    # admits does not fail the write.
+    # A stored body may hold a field nested as deep as the decoder admits. The
+    # document a save publishes is built from the file alone, as a device
+    # builds it: the base gives its revision and its creation time, and the
+    # deep field is left where it is, in the stored body, without a copy of
+    # it being made.
     backend, storage = await write_backend(tmp_path)
     try:
         deep = "x"
@@ -1502,7 +1523,9 @@ async def test_a_write_over_a_note_with_a_deep_field_publishes(tmp_path):
         await backend.write_note("n.md", "new")
         record = published_records(storage)[0]
         assert record["_revisions"]["ids"][1:] == ["a"]
-        assert record["extra"] == deep
+        assert "extra" not in record and "data" not in record
+        assert set(record) == {"_id", "_rev", "_revisions", "path", "ctime", "mtime", "size", "type",
+                               "children", "eden"}
         assert (await backend.read_note("n.md"))["text"] == "new"
     finally:
         await backend.close()
@@ -1560,16 +1583,29 @@ async def test_a_number_beyond_every_double_is_written_as_a_device_writes_it(tmp
         name, blob = storage.put_calls[-1]
         journal = parse_journal(inflate_journal(blob), name=name)
         # A rename publishes the destination and the retired source together.
-        assert [doc.get(field, "absent") for doc in journal.docs] == [None] * len(journal.docs)
+        if field == "ctime":
+            # The base's creation time is kept, as the file's would be; written, it is null.
+            assert [doc.get("ctime", "absent") for doc in journal.docs] == [None] * len(journal.docs)
+        elif operation == "delete":
+            # A deletion puts the stored object as it is: the number is written null.
+            assert [doc.get("x", "absent") for doc in journal.docs] == [None]
+        else:
+            # A device builds the saved, copied or renamed document from the file alone: the
+            # base gives its revision and nothing else, so the field is not carried at all. A
+            # rename retires its source by a deletion, which puts the stored object as it is.
+            assert "x" not in journal.docs[0]
+            assert all(doc.get("x", "absent") is None for doc in journal.docs[1:])
+            assert "x" not in backend._store.winner(path)
         if operation == "delete":
             assert await backend.read_note("n.md") is None
             # The plugin's deleter marks the object by its type, as it read it.
             assert _js_truthy(journal.docs[0].get("deleted")) or _js_truthy(journal.docs[0].get("_deleted"))
         else:
             note = await backend.read_note(path)
-            assert note["text"] is not None and backend._store.winner(path)[field] is None
+            assert note["text"] is not None
             if field == "ctime":
                 # A timestamp that was Infinity is null in the record, and 0 in the answer.
+                assert backend._store.winner(path)["ctime"] is None
                 assert (await backend.get_meta(path))["ctime"] == 0
     finally:
         await backend.close()

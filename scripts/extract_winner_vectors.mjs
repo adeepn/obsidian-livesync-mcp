@@ -565,7 +565,7 @@ try {
   // put drew; the one recorded is the lowest order a uuid can take, below every leaf a uuid can
   // rank below, so that the same outcome is recorded every time: a draw above it is drawn again.
   async function nativeOperation(open, files, kind, seen) {
-    let result, hashed;
+    let result, hashed, document;
     for (let attempt = 0; ; attempt++) {
       const {db, base} = await openedOver(open, files, kind);
       seen.base = identified(base);
@@ -574,6 +574,9 @@ try {
         if (doc === null) {
           return {...MISSING};
         }
+        // The document the plugin hands the put, kept whole: a peer's record is held to it
+        // member for member, not only to the revision it is named by.
+        document = JSON.parse(canonical(doc));
         // The document PouchDB hashes where the put carries no revision: the new one, or that
         // one carrying the name of a revision-deleted winner, which updateDoc sets before it
         // hands the document back to parseDoc (pouchdb-adapter-utils lib/index.js:372-377).
@@ -602,6 +605,7 @@ try {
         await db.close();
       }
     }
+    result.document = document;
     if (result.ok) result.ids = await namedIds(open, files, kind, hashed);
     return result;
   }
@@ -1418,6 +1422,12 @@ try {
     'colon-revision': [[{_id: 'n.md', _rev: '1-a:b', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 1, ids: ['a:b']}}]],
     'slot-collision': [[{...A, _id: 'n.md', path: 'n.md'}, {...B, _id: 'n.md::1-x', path: 'n.md::1-x'}]],
+    // A member no document of the plugin's carries: the save, the copy and the rename write
+    // their document from the file alone and leave it out; the deletion puts the object as it
+    // is, and the journal has null for a number beyond every double.
+    'ordinary-field': [[doc('2-b', ['b', 'a'], {_id: 'n.md', x: 5})]],
+    'ordinary-overflow-field': ['{"_id":"n.md","_rev":"1-a","type":"plain","path":"n.md","children":[],"x":1e400,'
+      + '"_revisions":{"start":1,"ids":["a"]}}\n'],
     // Three records of two documents in one batch: the second record of the first document is
     // stored after the other document's, and the shared slot ends with its tombstone.
     'slot-collision-groups': [[doc('1-a', ['a'], {_id: 'n.md', path: 'n.md'}),

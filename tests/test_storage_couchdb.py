@@ -855,6 +855,30 @@ async def test_rename_case_only_updates_path():
     assert "deleted" not in stored
 
 
+async def test_saved_and_moved_documents_carry_no_other_member_of_the_base():
+    # A device's file save builds the document from the file alone
+    # (putDBEntryInternal): the base gives its revision and, the peer having
+    # no file to read a creation time from, its ctime. No other member is
+    # carried by a save, a copy or a rename; a deletion puts the stored
+    # object as it is.
+    extra = {"x": 5, "datatype": "markdown"}
+    docs = {"a.md": plain_note("a.md", "a.md", ["h:c"], **extra), "d.md": plain_note("d.md", "d.md", [], **extra)}
+    async with fake_vault(docs) as (backend, raw, log):
+        await backend.write_note("a.md", "body", create=True, overwrite=True)
+        saved = await stored_doc(raw, "a.md")
+        await backend.copy_note("a.md", "b.md")
+        copied = await stored_doc(raw, "b.md")
+        await backend.rename_note("a.md", "c.md")
+        moved = await stored_doc(raw, "c.md")
+        assert await backend.delete_note("d.md") is True
+        deleted = await stored_doc(raw, "d.md")
+    for doc in (saved, copied, moved):
+        assert set(doc) - {"_rev"} == {"_id", "path", "ctime", "mtime", "size", "type", "children", "eden"}
+        assert doc["ctime"] == 10
+    assert deleted["x"] == 5 and deleted["datatype"] == "markdown"
+    assert deleted.get("deleted") is True
+
+
 async def test_rename_target_exists_refused():
     # D2: moving onto a live note without overwrite is an error.
     docs = {

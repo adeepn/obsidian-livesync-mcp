@@ -684,6 +684,38 @@ def new_metadata_doc(
     }
 
 
+def saved_metadata(
+    base: dict | None, *, path: str, children: list[str], size: int,
+    doc_type: str, mtime_ms: int,
+) -> dict:
+    """The document a device's file save writes over ``base``.
+
+    The plugin builds it from the file alone (``putDBEntryInternal``,
+    EntryManagerImpls.ts:275-285): ``children``, ``_id``, ``path``, ``ctime``,
+    ``mtime``, ``size``, ``type`` and ``eden``; the base gives it nothing but
+    its revision, so no other member of the base is carried. The peer has no
+    file to read the creation time from: a note it holds keeps its ``ctime``,
+    a new one takes the save's time.
+    """
+    body = new_metadata_doc(path, children, size, doc_type, mtime_ms, mtime_ms)
+    if base is not None and "ctime" in base:
+        body["ctime"] = base["ctime"]
+    return body
+
+
+def moved_metadata(source: dict, *, path: str, mtime_ms: int) -> dict:
+    """The document a device's file save writes for ``source``'s content under
+    ``path``, as a copy or a rename names it: the members the save writes, with
+    the content's ``children``, ``size``, ``type`` and ``eden`` as the peer
+    holds them — it does not split the content again, so a legacy body's
+    ``data`` is carried as well — and the creation time of the source, the
+    peer having no file to read one from."""
+    body = {key: _copy_json(source[key])
+            for key in ("children", "ctime", "size", "type", "eden", "data") if key in source}
+    body.update(_id=path2id(path), path=canonical_path(path), mtime=mtime_ms)
+    return body
+
+
 def soft_delete_revision(doc: dict, mtime_ms: int) -> dict:
     """Return a soft-deleted copy of a metadata document (audit B2).
 

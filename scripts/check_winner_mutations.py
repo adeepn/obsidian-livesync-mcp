@@ -569,6 +569,13 @@ MUTATIONS = {
     'decoded-cuts-code-points': ('journal_store',
         '    units = _utf16_units(seq_key)\n',
         '    return seq_key[:max(seq_key.rfind(":") - 1, 0)], seq_key[seq_key.rfind(":") + 1:]\n'),
+    # A saved or moved document is built from the file alone: no other member of the base.
+    'saved-document-carries-the-base': ('livesync_format',
+        '    if base is not None and "ctime" in base:\n        body["ctime"] = base["ctime"]\n    return body\n',
+        '    if base is not None:\n        body.update({key: value for key, value in base.items() if key != "_rev"})\n    return body\n'),
+    'moved-document-carries-the-source': ('livesync_format',
+        '            for key in ("children", "ctime", "size", "type", "eden", "data") if key in source}\n',
+        '            for key, value in source.items() if key not in ("_rev", "_revisions")}\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),
@@ -599,8 +606,8 @@ MUTATIONS = {
         '        parent = self._raw(store, self._doc_id(path), path)\n',
         '        parent = self._winner(store, self._doc_id(path))\n', 2),
     'write-keeps-a-foreign-body': ('storage_journal',
-        '        if base is None or base["_id"] != doc_id:\n',
-        '        if base is None:\n'),
+        '            None if base is None or base["_id"] != doc_id else base,\n',
+        '            None if base is None else base,\n'),
     # The migration keeps every body: in one spelling of a slot's name, a record its
     # replay changes, a layout no release wrote; and an orphaned digest is its own.
     'migration-tracks-a-slot-by-its-name': ('journal_store',

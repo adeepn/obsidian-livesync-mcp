@@ -72,7 +72,7 @@ import httpx
 from content_splitter import ContentSplitter, SplitterRefusal, _js_truthy, chunk_id_for_piece
 from livesync_format import (
     ForbiddenPathError, EncryptedInlineChunk,
-    clone_metadata, extract_inline_chunks, legacy_body,
+    extract_inline_chunks, legacy_body, moved_metadata, saved_metadata,
     is_note_document, is_service_document_id,
     assemble_binary,
     assemble_text,
@@ -80,7 +80,6 @@ from livesync_format import (
     resolve_content_splitter, resolve_tweak_startup,
     resolve_writer_policy, writer_policy_summary, resolve_enable_compression,
     prepare_file_content,
-    new_metadata_doc,
     identity_path2id,
     validate_document_identity,
     resolve_path_identity,
@@ -1326,17 +1325,14 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
     def _moved_body(self, doc: dict, new_path: str, mtime_ms: int) -> dict:
         """Metadata document publishing ``doc`` under ``new_path``.
 
-        The ``children`` ids are copied verbatim — content never
-        round-trips through decode/encode, so binary notes move
-        chunk-wise (audit B4) — and ``ctime``/``size``/``type`` keep
-        describing the same body.
+        The document is the one a device's file save writes, as a copy
+        names it: the ``children`` ids are copied verbatim — content never
+        round-trips through decode/encode, so binary notes move chunk-wise
+        (audit B4) — and ``ctime``/``size``/``type``/``eden`` keep
+        describing the same body; nothing else of the source is carried.
         """
-        body = clone_metadata(
-            doc, _id=self._path2id(new_path), path=canonical_path(new_path),
-            mtime=mtime_ms,
-        )
-        body.pop("_rev", None)
-        body.pop("_conflicts", None)
+        body = moved_metadata(doc, path=new_path, mtime_ms=mtime_ms)
+        body["_id"] = self._path2id(new_path)
         return body
 
     async def _soft_delete(self, doc: dict, path: str, mtime_ms: int) -> None:
@@ -1450,22 +1446,13 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             unique[chunk_id] = piece
         children = [self._splitter.chunk_id_for_piece(piece) for piece in pieces]
         new_mtime = _now_ms() if mtime is None else mtime
-        if doc is None:
-            body = new_metadata_doc(
-                path, children, size, doc_type, new_mtime, new_mtime
-            )
-        else:
-            # New revision of the old body: children/mtime/size/type
-            # replaced with the encoded body format,
-            # soft-delete flag and conflict shadows dropped.
-            body = clone_metadata(doc)
-            body.pop("_conflicts", None)
-            body.pop("deleted", None)
-            body["eden"] = {}
-            body["children"] = children
-            body["mtime"] = new_mtime
-            body["size"] = size
-            body["type"] = doc_type
+        # The document is built from the file alone, as a device builds it: an
+        # old body gives its creation time and nothing else.
+        body = saved_metadata(
+            doc, path=path, children=children, size=size, doc_type=doc_type, mtime_ms=new_mtime,
+        )
+        if doc is not None:
+            body["_rev"] = doc["_rev"]
         body["_id"] = doc_id
         body["path"] = canonical_path(path)
         self._preflight_documents(body)
@@ -1535,11 +1522,11 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
                                 self.sync_max_size_mb) from None
 
         if self._path2id(new_path) == self._path2id(path):
-            # One document, two spellings: one revision, path updated.
-            body = clone_metadata(doc)
-            body.pop("_conflicts", None)
-            body["path"] = new_path
-            body["mtime"] = _now_ms()
+            # One document, two spellings: one revision, path updated, the
+            # document the file save of the moved file writes.
+            body = moved_metadata(doc, path=new_path, mtime_ms=_now_ms())
+            body["_id"] = self._path2id(path)
+            body["_rev"] = doc["_rev"]
             body["_rev"] = await self._put_doc(self._path2id(path), body)
             return self._meta_from_doc(body)
 
