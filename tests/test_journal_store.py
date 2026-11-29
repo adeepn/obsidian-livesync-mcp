@@ -1071,7 +1071,10 @@ class TestApplyJournal:
     def test_a_chunk_file_of_an_earlier_release_is_available_to_the_content_read(self, store):
         # The device holds the chunk as a document; the peer holds it as the file a
         # release before chunk documents wrote. The entry's content reads over it, as the
-        # peer's own reader reads it, and a save over the deleted entry names the base.
+        # peer's own reader reads it, and a save over the deleted entry names the entry
+        # as its base. Without a file, or with one that does not read, the content does not
+        # read: the save names no revision of its own, and the plugin's writer writes with
+        # the object a raw get supplies, as a legacy store does — the same revision.
         chunk = "h:legacy"
         store.apply_journal(JOURNAL_1, {}, [
             {"_id": "n.md", "_rev": "1-a", "type": "plain", "path": "n.md", "children": [chunk], "deleted": True,
@@ -1080,22 +1083,22 @@ class TestApplyJournal:
         chunk_file = store._chunk_path(chunk)
         chunk_file.parent.mkdir(parents=True, exist_ok=True)
         assert store._content_reads(served) is False
-        with pytest.raises(ValueError) as refused:
-            store.put_base("n.md", "n.md")
-        # The body is there and is no base a save admits: not a missing body.
-        assert refused.value.diagnostic.code is DiagnosticCode.CANNOT_BE_WRITTEN_A_SAVE_OVER_THIS_ENTRY_NAMES_NO_REVISION_AND_THE_DEVICE_ANSWERS_IT_WITH_A_CONFLICT
+        base, revisionless = store.put_base("n.md", "n.md")
+        assert (base, revisionless) == (store.raw_get("n.md"), False)
+        assert (base["_id"], base["_rev"]) == ("n.md", "1-a")
         chunk_file.write_bytes(b"\xff\xfe")
         assert store._content_reads(served) is False
+        base, revisionless = store.put_base("n.md", "n.md")
+        assert (base, revisionless) == (store.raw_get("n.md"), False)
         chunk_file.write_bytes("legacy body".encode())
         assert store._content_reads(served) is True
         base, revisionless = store.put_base("n.md", "n.md")
-        assert (base["_rev"], revisionless) == ("1-a", False)
+        assert (base, revisionless) == (served, False)
         assert store._chunk_datas([chunk], {}, "n.md") == ["legacy body"]
         chunk_file.unlink()
         assert store._content_reads(served) is False
-        with pytest.raises(ValueError) as refused:
-            store.put_base("n.md", "n.md")
-        assert refused.value.diagnostic.code is DiagnosticCode.CANNOT_BE_WRITTEN_A_SAVE_OVER_THIS_ENTRY_NAMES_NO_REVISION_AND_THE_DEVICE_ANSWERS_IT_WITH_A_CONFLICT
+        base, revisionless = store.put_base("n.md", "n.md")
+        assert (base, revisionless) == (store.raw_get("n.md"), False)
 
     def test_a_chunk_is_held_as_a_document_and_no_file_is_written(self, tmp_path):
         state = tmp_path / "state"

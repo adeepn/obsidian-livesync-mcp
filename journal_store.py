@@ -988,26 +988,26 @@ class JournalStore:
         A save names the revision the plugin's path read gives
         (saving.ts:269-270, :452, :397) and puts over it with ``force``
         (``storeWithBaseRevision``, mode force-base,
-        EntryManagerImpls.ts:287-290): over a live entry, and over a deleted
-        one whose content read (:meth:`_content_reads`). Where the read
-        answers nothing, or over a deleted entry whose content did not read,
-        the put carries no revision: a new tree where no document is, and
-        otherwise what
-        PouchDB makes of it (pouchdb-adapter-utils ``updateDoc``). That
-        function sets the name of the winner the adapter kept on the
-        document and parses it again where the adapter kept that winner
-        deleted: the put descends from it, with an id hashed from the
-        document, and the winner is returned here for that. Any other such
-        document makes PouchDB answer the put with a conflict, and raises
-        :class:`NoteDecodeError` here, so that nothing is published over it.
-        A document with conflicts takes the conflict policy's flow, which
-        this is not.
+        EntryManagerImpls.ts:287-290): over a live entry, and over a
+        deleted one whose content read (:meth:`_content_reads`). Where the
+        read answers nothing, or over a deleted entry whose content did not
+        read, the save names no revision — and the plugin's writer, given
+        none, writes as a legacy store does (``putDBEntry``: a falsy base
+        is the "latest" target, EntryManagerImpls.ts:178-184): with the
+        revision a raw ``get`` supplies, and without one where that
+        ``get`` reports the document missing. A put without a revision is
+        admitted over a deleted document only (updateDoc,
+        previouslyDeleted): it descends from the winner the adapter kept,
+        with an id hashed from the document, and the winner is returned
+        here for that. Any other such document makes PouchDB answer the
+        put with a conflict, and raises :class:`NoteDecodeError` here, so
+        that nothing is published over it. A document with conflicts takes
+        the conflict policy's flow, which this is not.
 
         The base is the entry the read returns, attachments as stubs; over a
         shared slot it is the body another document left there. The read
         returns nothing for a leaf or a type it does not know
-        (:meth:`winner` serves those to the peer's own callers), and such a
-        document is one the save names no revision for.
+        (:meth:`winner` serves those to the peer's own callers).
         """
         tree = self._tree(doc_id)
         if tree is None:
@@ -1019,28 +1019,21 @@ class JournalStore:
             if self._content_reads(served):
                 return served, False
             # The content did not read: the save names no revision.
+        raw = self.raw_get(doc_id)
+        if raw is not None:
+            return raw, False
         name, deleted = self._kept(doc_id, tree)
         if _named(tree, name):
-            # A put that names no revision is admitted over a deleted document
-            # only (updateDoc, previouslyDeleted), and deleted is the flag the
-            # adapter kept, not what the stored tree says of the winner's name:
-            # where a number beyond every double gives two leaves one name, the
-            # two disagree.
             if deleted:
                 base = _served(self._body(doc_id, name) or {"_id": doc_id}, True)
                 base["_id"], base["_rev"] = doc_id, name
                 return base, True
-            # The put names no revision over a document the adapter does not keep
-            # deleted: PouchDB answers it with a conflict. Where the path read found
-            # no body at all, the winner's body is missing; where it found one — an
-            # entry its content read fails, or no entry for a type it does not know —
-            # the body is there and is no base a save admits.
-            if served is None:
-                raise NoteDecodeError(PublicDiagnostic(
-                    DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
-                    paths=(DiagnosticPath(path, remote=True),)))
+            # The raw get reported the document missing under a winner the
+            # adapter keeps live: its body is not stored under the name the
+            # tree spells, and PouchDB answers the put without a revision
+            # with a conflict.
             raise NoteDecodeError(PublicDiagnostic(
-                DiagnosticCode.CANNOT_BE_WRITTEN_A_SAVE_OVER_THIS_ENTRY_NAMES_NO_REVISION_AND_THE_DEVICE_ANSWERS_IT_WITH_A_CONFLICT,
+                DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
                 paths=(DiagnosticPath(path, remote=True),)))
         raise NoteDecodeError(PublicDiagnostic(
             DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,

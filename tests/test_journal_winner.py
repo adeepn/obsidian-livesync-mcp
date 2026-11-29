@@ -517,12 +517,14 @@ def test_fixture_receives_through_the_published_database():
                 assert attempt["unsettled"] is True and attempt["uncaught"]
                 continue
             result = attempt["value"]
-            # The document the plugin hands the put is kept whole; where the plugin writes
-            # nothing for the state there is none, and nothing was named either.
+            # The plugin's own writer or deleter hands the put a document and it is kept
+            # whole; where the plugin writes nothing for the state there is none, and
+            # nothing was named either.
             expected = {"ok", "status", "error", "id", "written", "generation", "ancestors",
-                        "conflicts", "after", "replayed"}
-            if result["error"] != "missing":
-                expected.add("document")
+                        "conflicts", "after", "replayed", "document"}
+            if result["error"] == "missing":
+                assert result["document"] is None
+            else:
                 assert "_id" in result["document"]
             if result["ok"]:
                 expected.add("ids")
@@ -579,8 +581,10 @@ def test_fixture_receives_through_the_published_database():
     # chunks of eden are taken first, and its other chunks are taken as stored — one held with
     # data that does not decode reads, a missing one after a held one does not; a legacy note
     # reads whatever it holds. A leaf or a type the plugin does not know is no entry for its
-    # path read: over a document the adapter does not keep deleted the save conflicts, over a
-    # revision tombstone it goes without a revision.
+    # path read, and an entry whose content does not read is no base either: the save names
+    # no revision of its own there, and the plugin's writer writes with the one a raw get
+    # supplies, as a legacy store does — over a document the adapter does not keep deleted —
+    # and without one over a revision tombstone.
     saves = {entry["name"]: entry["idb"]["save"] for entry in FIXTURE["writes"]}
     named = {"id": "n.md", "rev": "2-b"}
     assert [(saves[name]["base"], saves[name]["value"]["ok"]) for name in (
@@ -591,10 +595,13 @@ def test_fixture_receives_through_the_published_database():
         "legacy-deleted-without-data", "deleted-unknown-type", "tombstone-unknown-type",
         "deleted-leaf-type", "tombstone-leaf-type")] == [
         (None, True), (named, True), (None, True), (named, True), (None, True), (None, True), (None, True),
-        (None, True), (None, False), (named, True), (named, True), (None, True), (named, True),
-        (None, False), (None, True), (None, False), (None, True)]
-    assert all(saves[name]["value"]["status"] == 409
-               for name in ("deleted-unknown-type", "deleted-leaf-type", "logical-deletion-eden-null"))
+        (None, True), (None, True), (named, True), (named, True), (None, True), (named, True),
+        (None, True), (None, True), (None, True), (None, True)]
+    # Over an entry the path read does not serve as a base and a raw get does, the plugin's
+    # writer names the new revision under that one: its child, named by a uuid.
+    for name in ("logical-deletion-eden-null", "logical-deletion-proto-eden-array",
+                 "deleted-unknown-type", "deleted-leaf-type"):
+        assert (saves[name]["value"]["document"]["_rev"], saves[name]["value"]["ids"]["hashed"]) == ("2-b", False)
     for adapter in ("idb", "level"):
         assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
                 if (value := entry[adapter][op].get("value")) and value["ok"] and value["ids"]["hashed"]] == [
@@ -604,9 +611,10 @@ def test_fixture_receives_through_the_published_database():
                    if (value := entry[adapter][op].get("value")) and value["ok"]
                    and entry["name"] not in hashed_writes[adapter])
     # A digest may happen to be spelled like a uuid; only a uuid always is, over three puts.
+    # No document the plugin hands over these states has a digest so spelled.
     assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
             if (value := entry["idb"][op].get("value")) and value["ok"] and value["ids"]["hashed"]
-            and value["ids"]["uuid4"]] == [("absent", "save")]
+            and value["ids"]["uuid4"]] == []
     # Both adapters agree on every starting state but where the IDB adapter decodes the
     # revision off the slot's key and the level core does not, where the database throws:
     # IDB answers with an error, the level core never answers, and where a revision-deleted
@@ -673,6 +681,24 @@ def test_fixture_receives_through_the_published_database():
     # wrapper would record it as an outcome.
     operation = generator[generator.index("  async function openedOver"):generator.index("  const doc = (rev, ids, flags = {}")]
     assert "throw Error(" not in operation and "throw new Error(" not in operation
+    # The documents of the writes are the plugin's own: its writer and its deleter, spans of
+    # the pinned module checked against the pin as its path read is, run over the published
+    # database, and what each hands the put is what the fixture records. No document of a
+    # write is written out here: a mirror of the writer once said the device answers a save
+    # that names no revision with a conflict where its writer writes over the object a raw
+    # get supplies.
+    for fragment in ("const entries = pinned('managers/EntryManager/EntryManagerImpls.ts');",
+                     r"'export async function putDBEntry(', '\nexport function isTargetFile(',",
+                     r"'export async function deleteDBEntryByPath(', '\nexport async function storeDeletionByPathAtRevision('",
+                     "vm.runInContext(stripTypeScriptTypes(source.replace(/^export /gm, '')), writerContext);",
+                     "await writerContext.deleteDBEntryByPath(readerHost, managers, 'n.md', undefined);",
+                     "await writerContext.putDBEntry(readerHost, managers, SAVING_ENTRY(), undefined,",
+                     "db.put = async (document, options) => {",
+                     "capture = {document: JSON.parse(JSON.stringify(document)), options: {...options}};",
+                     "document = JSON.parse(canonical(handed.document));",
+                     "result.document = document;"):
+        assert fragment in generator, fragment
+    assert "pluginDoc" not in generator
     # The writing device's own tree and a receiver's differ where the local merge attaches
     # the new revision under two roots and the published chain names one, and where a double
     # rounds the tree's rooting (pouchdb-merge rootToLeaf and stem): the writer's winner then
@@ -789,28 +815,18 @@ async def tombstoned(tmp_path):
 # Starting states the plugin's writer and deleter read the same base over (fixture: writes).
 STATES = [entry["name"] for entry in FIXTURE["writes"]]
 # PouchDB answers a put over these with an error and writes nothing: a revision core
-# refuses, and a winner the tree names by a number no slot was stored under.
-NO_ADMITTED_BASE = DiagnosticCode.CANNOT_BE_WRITTEN_A_SAVE_OVER_THIS_ENTRY_NAMES_NO_REVISION_AND_THE_DEVICE_ANSWERS_IT_WITH_A_CONFLICT
+# refuses, and a winner the tree names by a number no slot was stored under. A save that
+# names no revision of its own is no refusal: the plugin's writer writes with the one a raw
+# get supplies, as a legacy store does — over a leaf or a type the plugin does not know, or
+# a deleted entry whose content does not read, the winner's own revision — and without one
+# only where that get reports the document missing.
 UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVISION,
               "missing-body": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "padded-tombstone": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
               "double-limit": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
-              "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
-              # Over these the entry's body is there and is no base a save admits: the
-              # plugin's path read returns nothing for a leaf or a type it does not know, or
-              # the entry's content does not read, so the save names no revision, and PouchDB
-              # answers a put without one over a document the adapter does not keep deleted
-              # with a conflict. The refusal says that, not that a body is missing.
-              "deleted-unknown-type": NO_ADMITTED_BASE,
-              "deleted-leaf-type": NO_ADMITTED_BASE,
-              # The data of every member of the entry's eden is read before its chunks are asked
-              # for; a null member fails the read, on a legacy or untyped body as on any other.
-              "logical-deletion-eden-null": NO_ADMITTED_BASE,
-              # The database's clone drops an own __proto__ member of the record, so the
-              # entry's eden does not hold the chunk its children name.
-              "logical-deletion-proto-eden-array": NO_ADMITTED_BASE}
+              "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE}
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -894,10 +910,15 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         except ValueError:
             base = REFUSED
         if device["base"] is None:
-            # No document, a document the put is refused over, or one whose
-            # winner the adapter kept deleted: the base put_base returns for that
-            # is marked so, and names no revision the save gave.
-            assert base is None or base is REFUSED or base.get("_deleted") is True
+            # The plugin's save names no revision of its own: its writer writes with the one
+            # a raw get supplies, as a legacy store does, or without one where that get
+            # reports the document missing — no document, one the put is refused over, one
+            # whose winner the adapter kept deleted. The base is that object.
+            named = ((device.get("value") or {}).get("document") or {}).get("_rev")
+            if base is None or base is REFUSED or base.get("_deleted") is True:
+                assert named is None, (name, named)
+            else:
+                assert base["_rev"] == named, (name, base["_rev"], named)
         else:
             assert base is not None and base is not REFUSED
             assert (base["_id"], base["_rev"]) == (device["base"]["id"], device["base"]["rev"])
@@ -1257,17 +1278,6 @@ async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_pat
         try:
             await backend.write_note("keep.md", "text", create=True)
             backend._store.apply_journal("seed", {}, seeds)
-            if state in ("unknown-type", "legacy-eden-null"):
-                # The body is there and is no base a save admits: the device answers the put
-                # that names no revision with a conflict.
-                with pytest.raises(ValueError) as refused:
-                    backend._store.put_base("n.md", "n.md")
-                assert refused.value.diagnostic.code is NO_ADMITTED_BASE
-                storage.put_calls.clear()
-                with pytest.raises(StorageError):
-                    await getattr(backend, f"{operation}_note")("keep.md", "n.md", overwrite=True)
-                assert storage.put_calls == []
-                continue
             base, revisionless = backend._store.put_base("n.md", "n.md")
             storage.put_calls.clear()
             await getattr(backend, f"{operation}_note")("keep.md", "n.md", overwrite=True)
@@ -1635,17 +1645,21 @@ def soft_deleted_over_a_legacy_chunk(backend, content=b"legacy body"):
     return chunk
 
 
+@pytest.mark.parametrize("content", [b"legacy body", None, b"\xff\xfe not utf-8"], ids=["readable", "missing", "unreadable"])
 @pytest.mark.parametrize("operation", ["recreate", "copy", "rename"])
-async def test_a_deleted_note_whose_chunks_are_legacy_files_is_written_over_as_any_note(tmp_path, operation):
+async def test_a_deleted_note_whose_chunks_are_legacy_files_is_written_over_as_any_note(tmp_path, operation, content):
     # The peer holds a chunk a release before chunk documents wrote as a file alone; the
-    # device holds it as a chunk document. A soft-deleted note that names it reads on the
-    # device, so a save over it names the deleted revision as its base and publishes a child
-    # of it (fixture: the save over `logical-deletion`). The peer's own reader takes the
-    # file; the base of the save takes it too.
+    # device holds it as a chunk document. A soft-deleted note that names it is written over
+    # as any note. Where the file reads, the entry's content reads and the save names the
+    # deleted revision as its base (fixture: the save over `logical-deletion`); where the file
+    # is missing or does not read, the content does not read and the save names no revision of
+    # its own — the plugin's writer then writes with the one a raw get supplies, as a legacy
+    # store does, which is that same revision (fixture: `logical-deletion-eden-null`).
     backend, storage = await write_backend(tmp_path)
     try:
-        chunk = soft_deleted_over_a_legacy_chunk(backend)
-        assert backend._store._tree(chunk) is None and backend._store._content_reads(backend._store.winner("n.md"))
+        chunk = soft_deleted_over_a_legacy_chunk(backend, content)
+        assert backend._store._tree(chunk) is None
+        assert backend._store._content_reads(backend._store.winner("n.md")) is (content == b"legacy body")
         if operation == "recreate":
             result = await backend.write_note("n.md", "new", create=True, overwrite=True)
             path = "n.md"
@@ -1660,22 +1674,6 @@ async def test_a_deleted_note_whose_chunks_are_legacy_files_is_written_over_as_a
     finally:
         await backend.close()
 
-
-@pytest.mark.parametrize("content", [None, b"\xff\xfe not utf-8"], ids=["missing", "unreadable"])
-async def test_a_deleted_note_whose_legacy_chunk_is_missing_or_unreadable_is_no_base(tmp_path, content):
-    # No file, or one that does not read: the entry's content does not read, the save names
-    # no revision, and the device answers that put with a conflict. The body is there, so
-    # the refusal does not say a body is missing.
-    backend, storage = await write_backend(tmp_path)
-    try:
-        soft_deleted_over_a_legacy_chunk(backend, content)
-        assert backend._store._content_reads(backend._store.winner("n.md")) is False
-        with pytest.raises(StorageError) as refused:
-            await backend.write_note("n.md", "new", create=True, overwrite=True)
-        assert refused.value.diagnostic.code is NO_ADMITTED_BASE
-        assert storage.put_calls == []
-    finally:
-        await backend.close()
 
 
 # -- An integer a device's numbers cannot hold exactly --------------------------

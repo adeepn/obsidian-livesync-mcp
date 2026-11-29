@@ -154,6 +154,37 @@ try {
   }
   const readerHost = {services: {path: {path2id: async name => name, id2path: (_, meta) => meta.path},
     setting: {currentSettings: () => ({})}}};
+  // The plugin's own writer and deleter of a document: putDBEntry (putDBEntryInternal), which
+  // a file save calls with the base its path read named (ServiceDatabaseFileAccessBase.ts:108-
+  // 117) and a legacy store without one, and deleteDBEntryByPath. Evaluated like the readers,
+  // in a context holding what they use beside the database: the path identity and the file
+  // filter, the read scope and the serialized lock, the missing-document test, the text Blob,
+  // the clock, the log and its levels. The chunks a save names are a seam: the file's content
+  // is the oracle's own, and the splitter's answer for it is given. The database is the
+  // published one; what the plugin hands it is recorded as it is handed.
+  // The entry the plugin makes of a file (prepareStoreEntry, ServiceDatabaseFileAccessBase.ts
+  // :226-262): the file's content and times; the writer sets a text file's type itself.
+  const SAVING_ENTRY = () => ({_id: 'n.md', path: 'n.md', data: 'body', ctime: 1, mtime: 2, size: 1,
+    children: [], datatype: 'plain', type: 'plain', eden: {}});
+  const SAVE_MTIME = 1;
+  const writerContext = vm.createContext({
+    Blob, serialized: (_lock, work) => work(), readFromDatabase: (_scope, read) => read(),
+    isErrorOfMissingDoc: error => error.status == 404, isTargetFile: () => true,
+    stripAllPrefixes: name => name, createTextBlob: text => new Blob([text], {type: 'text/plain'}),
+    isTextBlob: blob => blob.type.startsWith('text/'), createChunks: async () => [],
+    compatGlobal: globalThis, Logger: () => {}, LOG_LEVEL_NOTICE: 1, LOG_LEVEL_VERBOSE: 2,
+    Date: class extends Date { static now() { return SAVE_MTIME; } }});
+  // Two spans of the module: the writer up to the file filter, and the deleter up to the
+  // deletion at a revision, which no path of this oracle calls.
+  const writing = ['export async function putDBEntry(', '\nexport function isTargetFile(',
+    'export async function deleteDBEntryByPath(', '\nexport async function storeDeletionByPathAtRevision(']
+    .map(marker => entries.indexOf(marker));
+  if (writing.some(at => at < 0) || writing.some((at, index) => index && at <= writing[index - 1])) {
+    throw Error('EntryManagerImpls.ts no longer lays its writes out as this generator reads them');
+  }
+  for (const source of [entries.slice(writing[0], writing[1]), entries.slice(writing[2], writing[3])]) {
+    vm.runInContext(stripTypeScriptTypes(source.replace(/^export /gm, '')), writerContext);
+  }
   // The chunk manager's read over its database layer, as the published code has it
   // (LayeredChunkManager.ts read: an eden chunk is taken as it is where it is a chunk
   // document, and the rest are read; DatabaseReadLayer.ts read: a document the listing
@@ -201,9 +232,10 @@ try {
   // carried into a forced put (storeWithBaseRevision, mode "force-base",
   // ServiceDatabaseFileAccessBase.ts:108-117, EntryManagerImpls.ts:287-290). Of the entry read
   // with its content; where a live entry's content did not read, of its metadata; a deleted
-  // entry whose content did not read, or no entry, names none, and the put goes without a
-  // revision. A conflicted document takes the conflict policy's flow instead, which this does not
-  // stand for.
+  // entry whose content did not read, or no entry, names none. The writer, given none, writes as
+  // a legacy store does (mode "latest", EntryManagerImpls.ts:291-304): with the revision a raw
+  // get supplies, and without one where that get reports the document missing. A conflicted
+  // document takes the conflict policy's flow instead, which this does not stand for.
   const saveBase = async db => {
     const managers = managersOver(db);
     const meta = await readerContext.getDBEntryMetaByPath(readerHost, managers, 'n.md', undefined, true);
@@ -496,14 +528,48 @@ try {
   // revision with a random id (transformForceOptionToNewEditsOption, pouchdb-core
   // lib/index.js:419-432). core's bulkDocs hands an invalid revision back as the whole batch's
   // error. `named` is the revision the put named; the caller keeps it out of the record.
-  async function putAndRead(open, files, db, doc) {
-    let put;
+  // The put the plugin's writer or deleter made on ``db``, run through :func:`handPlugin`:
+  // its document, the options it went with and what the database answered, or the error it
+  // threw; ``null`` where the plugin handed the database nothing, as its deleter does for a
+  // leaf or a type it does not know.
+  const refused = error => ({ok: false, status: error.status, error: error.name, id: null, written: null,
+    generation: null, ancestors: null, conflicts: null, after: null, replayed: null});
+  // The plugin's own writer or deleter over the database ``db``: the path identity and the
+  // other seams stand as the readers' do; a save names the base its path read gave, ``base``,
+  // a legacy write none, and the deleter is asked for the note's path. What it hands the
+  // database is recorded and made.
+  async function handPlugin(db, kind, base) {
+    const handed = [];
+    const put = db.put.bind(db);
+    db.put = async (document, options) => {
+      // A copy in the plugin's own member order: the name PouchDB gives a revision it hashes
+      // is taken over the document as the plugin spelled it.
+      const capture = {document: JSON.parse(JSON.stringify(document)), options: {...options}};
+      handed.push(capture);
+      try {
+        return capture.made = await put(document, options);
+      } catch (error) {
+        capture.error = error;
+        throw error;
+      }
+    };
+    const managers = {localDatabase: db, readScope: undefined, log: () => {},
+      chunkManager: {transaction: work => work()}, splitter: {initialised: Promise.resolve()}};
     try {
-      put = await db.put(doc, {force: true});
+      if (kind === 'delete') {
+        await writerContext.deleteDBEntryByPath(readerHost, managers, 'n.md', undefined);
+      } else {
+        await writerContext.putDBEntry(readerHost, managers, SAVING_ENTRY(), undefined,
+          kind === 'save' ? base ? base._rev : undefined : undefined);
+      }
     } catch (error) {
-      return {ok: false, status: error.status, error: error.name, id: null, written: null, generation: null,
-        ancestors: null, conflicts: null, after: null, replayed: null};
+      // The plugin's own throw before or after its put: the base it asked for is a leaf, or
+      // the write went past what this oracle records.
+      if (!handed.length || handed[0].error !== error) throw error;
     }
+    return handed[0] || null;
+  }
+  async function readPut(open, files, db, put) {
     // Read the revision back by name: a plain get hides a deletion the put wrote.
     const stored = await db.get(put.id, {rev: put.rev, revs: true, conflicts: true});
     const chain = stored._revisions;
@@ -537,30 +603,21 @@ try {
       generation: chain.start, ancestors: chain.ids.slice(1),
       conflicts: (stored._conflicts || []).map(stands), after, replayed, named: put.rev};
   }
+  // A put handed a base directly, as no path of the plugin hands one: what it left, read.
+  async function putAndRead(open, files, db, doc) {
+    try {
+      return await readPut(open, files, db, await db.put(doc, {force: true}));
+    } catch (error) {
+      return refused(error);
+    }
+  }
   const identified = base => base ? {id: base._id, rev: base._rev} : null;
   const WRITTEN = '<the revision written>';
   const MISSING = {ok: false, status: null, error: 'missing', id: null, written: null, generation: null,
-    ancestors: null, conflicts: null, after: null, replayed: null};
-  // What the plugin hands the put over a starting state. A write in mode "latest" (the legacy
-  // callers of store, EntryManagerImpls.ts:291-303: a raw get supplies the revision, and none
-  // where it fails) and a file save (the base saveBase names): a new document, with _rev only
-  // where the base supplied one. Its deletion (deleteDBEntryByPath, EntryManagerImpls.ts:728-790):
-  // the object itself, marked, so it is written into the document it names.
-  const pluginDoc = (kind, base) => {
-    if (kind === 'write' || kind === 'save') {
-      return {_id: 'n.md', path: 'n.md', type: 'plain', children: [], ctime: 1, mtime: 2, size: 1, eden: {},
-        ...(base ? {_rev: base._rev} : {})};
-    }
-    // deleteDBEntryByPath marks a legacy note as revision-deleted and a plain or new note as
-    // deleted; a leaf, or a type it does not know, is left as it is and nothing is written.
-    if (!base || !( !base.type || base.type === 'notes' || base.type === 'newnote' || base.type === 'plain')) {
-      return null;
-    }
-    if (!base.type || base.type === 'notes') base._deleted = true;
-    else { base.deleted = true; base.mtime = 1; }
-    return base;
-  };
-  // The plugin's write, then its deletion, over a starting state. Where the revision written
+    ancestors: null, conflicts: null, after: null, replayed: null, document: null};
+  // The plugin's write, then its deletion, over a starting state: its own writer and deleter
+  // (EntryManagerImpls.ts, evaluated above) over the published database, the document each
+  // hands the put recorded whole. Where the revision written
   // ranks with another leaf by its id, what the writing database holds depends on the uuid the
   // put drew; the one recorded is the lowest order a uuid can take, below every leaf a uuid can
   // rank below, so that the same outcome is recorded every time: a draw above it is drawn again.
@@ -570,21 +627,23 @@ try {
       const {db, base} = await openedOver(open, files, kind);
       seen.base = identified(base);
       try {
-        const doc = pluginDoc(kind, base);
-        if (doc === null) {
-          return {...MISSING};
-        }
-        // The document the plugin hands the put, kept whole: a peer's record is held to it
-        // member for member, not only to the revision it is named by.
-        document = JSON.parse(canonical(doc));
         // The document PouchDB hashes where the put carries no revision: the new one, or that
         // one carrying the name of a revision-deleted winner, which updateDoc sets before it
         // hands the document back to parseDoc (pouchdb-adapter-utils lib/index.js:372-377).
-        // Taken before the put, which writes its tree and revision into the document.
+        // The tree is taken before the plugin writes, as the writer finds it.
         const tree = await storedTree(db, 'n.md');
         const winner = tree ? merge.winningRev({rev_tree: tree}) : null;
-        hashed = base ? null : !tree ? doc : merge.isDeleted({rev_tree: tree}, winner) ? {...doc, _rev: winner} : doc;
-        const outcome = await putAndRead(open, files, db, doc);
+        const handed = await handPlugin(db, kind, base);
+        if (handed === null) {
+          // The deleter hands nothing for a leaf or a type it does not know.
+          return {...MISSING};
+        }
+        // The document the plugin hands the put, kept whole: a peer's record is held to it
+        // member for member, not only to the revision it is named by. The copy in the
+        // fixture is in a fixed member order; the one PouchDB hashes keeps the plugin's.
+        document = JSON.parse(canonical(handed.document));
+        hashed = base ? null : !tree ? handed.document : merge.isDeleted({rev_tree: tree}, winner) ? {...handed.document, _rev: winner} : handed.document;
+        const outcome = handed.error ? refused(handed.error) : await readPut(open, files, db, handed.made);
         if (!outcome.ok) {
           result = outcome;
           break;
@@ -628,7 +687,8 @@ try {
     for (let round = 0; round < 3; round++) {
       const {db, base} = await openedOver(open, files, kind);
       try {
-        const rev = (await db.put(pluginDoc(kind, base), {force: true})).rev;
+        const handed = await handPlugin(db, kind, base);
+        const rev = handed.made.rev;
         ids.push(rev.slice(rev.indexOf('-') + 1));
       } finally {
         await db.close();

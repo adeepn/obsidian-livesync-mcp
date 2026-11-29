@@ -581,10 +581,13 @@ MUTATIONS = {
     'content-read-takes-no-legacy-chunk': ('journal_store',
         '                    if self._legacy_chunk_data(name, served.get("path")) is None:\n                        return False\n',
         '                    return False\n'),
-    # A body that is no base a save admits is not a missing body.
-    'refusal-names-a-missing-body': ('journal_store',
-        '            if served is None:\n                raise NoteDecodeError(PublicDiagnostic(\n',
-        '            if True:\n                raise NoteDecodeError(PublicDiagnostic(\n'),
+    # A save whose path read gives no base writes with the object a raw get supplies.
+    'save-without-a-base-names-no-raw-revision': ('journal_store',
+        '        raw = self.raw_get(doc_id)\n        if raw is not None:\n            return raw, False\n',
+        '        raw = None\n        if raw is not None:\n            return raw, False\n'),
+    'raw-base-handed-revisionless': ('journal_store',
+        '        raw = self.raw_get(doc_id)\n        if raw is not None:\n            return raw, False\n',
+        '        raw = self.raw_get(doc_id)\n        if raw is not None:\n            return raw, True\n'),
     # An integer a device's numbers cannot hold exactly is the double they hold.
     'integers-kept-exact': ('wire_encoding',
         '            return int(number) if math.isfinite(number) else None\n', '            return item\n'),
