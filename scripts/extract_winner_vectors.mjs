@@ -234,8 +234,12 @@ try {
   // with its content; where a live entry's content did not read, of its metadata; a deleted
   // entry whose content did not read, or no entry, names none. The writer, given none, writes as
   // a legacy store does (mode "latest", EntryManagerImpls.ts:291-304): with the revision a raw
-  // get supplies, and without one where that get reports the document missing. A conflicted
-  // document takes the conflict policy's flow instead, which this does not stand for.
+  // get supplies, and without one where that get reports the document missing.
+  // So a save that is forced names its base (storeFileToDBFromRevision, saving.ts:222-228). A
+  // save that is not forced over a live entry names the revision of a record the device keeps
+  // of the file (saveClassifiedStorage, classifyStorageContent): this base where the record
+  // names the revision the path read gives. A record naming another leaf, content of no record
+  // and a conflicted document take other flows, which this does not stand for.
   const saveBase = async db => {
     const managers = managersOver(db);
     const meta = await readerContext.getDBEntryMetaByPath(readerHost, managers, 'n.md', undefined, true);

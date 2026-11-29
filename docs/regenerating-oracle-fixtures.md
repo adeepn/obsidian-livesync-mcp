@@ -465,7 +465,9 @@ a clock fixed at one value. The chunks a save names are a seam: the file's
 content is the oracle's own and the splitter's answer for it is given, so
 the writer puts no chunk. The database is the published one, and what the
 plugin hands it is recorded as handed. A file save gives the writer the
-revision its path read gives, or none (`save`); given none, the writer
+revision its path read gives, or none (`save`) — the base of a save that is
+forced, or of one whose record names that revision (the record's own flows
+are not stood for); given none, the writer
 writes as a legacy store does — a falsy base is the "latest" target
 (`…:178-184,291-304`) — over the `_rev` a raw `get` supplies, and without one
 where that `get` reports the document missing. A legacy write names no base

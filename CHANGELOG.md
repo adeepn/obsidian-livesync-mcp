@@ -64,7 +64,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   legacy store does: over the object a raw `get` returns, and without a
   revision where that `get` reports the note missing, in which case PouchDB
   attaches the write below a winner the adapter kept deleted. A deletion
-  takes the object a raw `get` returns.
+  takes the object a raw `get` returns. That is the base of a save that is
+  forced, or of one the device keeps a record of the displayed revision for;
+  a save that is not forced goes by that record, which the peer keeps none of.
   Where the tree does not name the base's revision (`2-7` for the hash `7`),
   the new revision is a root above the hash it spells, as it is on a device;
   the leaves there stay as conflicts and a read with the chain succeeds

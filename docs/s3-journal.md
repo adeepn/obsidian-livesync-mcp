@@ -68,7 +68,9 @@ the peer publishes takes the base a device's file save takes, the revision
 the plugin's path read gives or, where that read gives none, the object a raw
 `get` supplies as the plugin's writer takes it, and descends from it: over a
 revision-deleted winner too, and where the tree does not name that revision,
-as a new root above its hash. The document a save publishes is the one a device's file
+as a new root above its hash. That is the base of a save that is forced, or of
+one the device keeps a record of the displayed revision for; the peer keeps no
+such record ([peer limits](peer-limitations.md#how-the-peer-differs-from-a-device)). The document a save publishes is the one a device's file
 save writes, built from the file alone (`children`, `_id`, `path`, `ctime`,
 `mtime`, `size`, `type`, `eden`); the base gives its revision and, the peer
 having no file to read a creation time from, its `ctime`, and nothing else.

@@ -1001,8 +1001,16 @@ class JournalStore:
         with an id hashed from the document, and the winner is returned
         here for that. Any other such document makes PouchDB answer the
         put with a conflict, and raises :class:`NoteDecodeError` here, so
-        that nothing is published over it. A document with conflicts takes
-        the conflict policy's flow, which this is not.
+        that nothing is published over it.
+
+        So this is the base of a save that is forced, or of one the device
+        keeps a record of the displayed revision for. A save over a live
+        entry that is not forced goes by that record
+        (``classifyStorageContent``): an edit is a child of the revision the
+        record names, and content with no record, matching no live leaf, is
+        stored as an independent root. The peer keeps no record. A
+        conflicted document takes the conflict policy's flow, which this
+        is not either.
 
         The base is the entry the read returns, attachments as stubs; over a
         shared slot it is the body another document left there. The read
