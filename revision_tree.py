@@ -222,7 +222,8 @@ def _to_primitive(value):
 
 
 def _to_string_atom(value) -> str:
-    """ToString of a JSON value that is not an array."""
+    """ToString of a JSON value that is neither an array nor an object of a
+    clone: :func:`_to_string` spells those."""
     if value is UNDEFINED:
         return "undefined"
     if value is None:
@@ -235,12 +236,9 @@ def _to_string_atom(value) -> str:
         return value
     if isinstance(value, (int, float)):
         return js_number_string(value)
-    if isinstance(value, dict):
-        if isinstance(value, _Object):
-            return _object_string(value)
-        if "toString" in value:
-            raise RecordRefused("type-error")
-        return "[object Object]"
+    if "toString" in value:
+        raise RecordRefused("type-error")
+    return "[object Object]"
 
 
 def _to_string(value) -> str:
@@ -250,47 +248,71 @@ def _to_string(value) -> str:
     an object whose chain holds an array and whose ``join`` is the array's
     (:func:`_object_join`), over as many elements as the ``length`` it
     reads gives; null and undefined elements are empty. Any other value is
-    spelled by :func:`_to_string_atom`. The walk keeps one stack for arrays,
-    such objects and their elements: the decoder admits a record nested as
-    deep as its budget, and a device's conversion does not depend on the
-    depth of any call stack.
+    spelled by :func:`_to_string_atom`.
+
+    The walk keeps its own frames: one stack of elements for a conversion,
+    and a frame of its own for the conversion of a length that is an object
+    or an array, which ``ToNumber`` converts before the elements are read.
+    The decoder admits a record nested as deep as its budget, and a
+    device's conversion does not depend on the depth of any call stack.
     """
     if not isinstance(value, (list, _Object)):
         return _to_string_atom(value)
-    out = []
-    stack = [(value, True)]
-    while stack:
+    # A frame: what it has spelled, what is queued next, and the string a frame finished
+    # below it spelled, the length of the object queued as "count" in this one.
+    frames = [[[], [(value, True)], None]]
+    while True:
+        out, stack, spelled = frame = frames[-1]
+        if not stack:
+            result = "".join(out)
+            if len(result) > _MAX_STRING_LENGTH:
+                raise RecordRefused("join-length")
+            frames.pop()
+            if not frames:
+                return result
+            frames[-1][2] = result
+            continue
         item, expand = stack.pop()
         if not expand:
             out.append(item)
-            continue
-        count = None if item is None or item is UNDEFINED else _join_count(item)
-        if count is None:
-            if item is not None and item is not UNDEFINED:
-                # An element of a join that is null or undefined is empty.
-                out.append(_to_string_atom(item))
-        elif isinstance(item, list):
-            for position in range(count - 1, -1, -1):
-                if position < count - 1:
-                    stack.append((",", False))
-                stack.append((item[position], True))
-        else:
-            # An object joined as an array-like: its length may exceed anything the record
-            # holds, and every position the chain does not give reads undefined, an empty
-            # element. Only the positions it gives are walked; the others are commas.
-            previous, entries = 0, []
-            for position in _join_positions(item, count):
-                if position > previous:
-                    entries.append(("," * (position - previous), False))
-                entries.append((_join_element(item, position), True))
-                previous = position
-            if count - 1 - previous > 0:
-                entries.append(("," * (count - 1 - previous), False))
-            stack.extend(reversed(entries))
-    result = "".join(out)
-    if len(result) > _MAX_STRING_LENGTH:
-        raise RecordRefused("join-length")
-    return result
+        elif expand == "count":
+            frame[2] = None
+            _queue_join(stack, item, _to_length(_string_number(spelled)))
+        # An element of a join that is null or undefined spells nothing.
+        elif item is not None and item is not UNDEFINED:
+            count = (_object_join(item) if isinstance(item, _Object)
+                     else len(item) if isinstance(item, list) else None)
+            if isinstance(count, tuple):
+                stack.append((item, "count"))
+                frames.append([[], [(count[1], True)], None])
+            elif count is None:
+                out.append("[object Object]" if isinstance(item, _Object) else _to_string_atom(item))
+            elif isinstance(item, list):
+                for position in range(count - 1, -1, -1):
+                    if position < count - 1:
+                        stack.append((",", False))
+                    stack.append((item[position], True))
+            else:
+                _queue_join(stack, item, count)
+
+
+def _queue_join(stack, value, count: int):
+    """Queue the elements an object joined as an array-like has below
+    ``count``, each after the separators before it.
+
+    Its length may exceed anything the record holds, and every position the
+    chain does not give reads undefined, an empty element: only the
+    positions it gives are queued, the others are commas.
+    """
+    previous, entries = 0, []
+    for position in _join_positions(value, count):
+        if position > previous:
+            entries.append(("," * (position - previous), False))
+        entries.append((_join_element(value, position), True))
+        previous = position
+    if count - 1 - previous > 0:
+        entries.append(("," * (count - 1 - previous), False))
+    stack.extend(reversed(entries))
 
 
 def _join_positions(value, count: int) -> list:
@@ -307,21 +329,10 @@ def _join_positions(value, count: int) -> list:
     return sorted(positions)
 
 
-def _join_count(value) -> int | None:
-    """The elements ``Array.prototype.toString`` joins over ``value``: an
-    array's, an object of a clone's (:func:`_object_join`), or ``None``
-    where it is converted another way."""
-    if isinstance(value, list):
-        return len(value)
-    if isinstance(value, _Object):
-        return _object_join(value)
-    return None
-
-
 def _join_element(value, position: int):
-    """Element ``position`` of an array or of an object joined as one: the
+    """Element ``position`` of an object joined as an array-like: the
     object's read through its chain."""
-    return value[position] if isinstance(value, list) else _get(value, str(position))
+    return _get(value, str(position))
 
 
 _MAX_STRING_LENGTH = 2**29 - 24
@@ -329,9 +340,11 @@ _MAX_STRING_LENGTH = 2**29 - 24
 system): a join whose result would be longer is a RangeError there."""
 
 
-def _object_join(value) -> int | None:
-    """The elements ``Array.prototype.toString`` joins over an object of a
-    clone, or ``None`` where the object is converted another way.
+def _object_join(value):
+    """What ``Array.prototype.toString`` joins over an object of a clone: the
+    number of elements, ``None`` where the object is converted another way,
+    or the object or array that is its ``length``, which is converted first,
+    in a frame of its own (:func:`_to_string`).
 
     ToPrimitive over the chain, ``valueOf`` then ``toString`` and no member
     of a JSON record callable: ``Object.prototype.valueOf`` gives the object
@@ -355,8 +368,16 @@ def _object_join(value) -> int | None:
         raise RecordRefused("type-error")
     if node is _STANDARD or any(dict.__contains__(member, "join") for member in nodes):
         return None
-    length = _number(_get(value, "length"))
-    # ToLength: positive infinity is the largest length there is, NaN and the negative one none.
+    length = _get(value, "length")
+    if isinstance(length, (dict, list)):
+        return (value, length)
+    return _to_length(_number(length))
+
+
+def _to_length(length: float) -> int:
+    """ToLength of a number, within the bounds the engine's join holds:
+    positive infinity is the largest length there is, NaN and the negative
+    one none, a fraction floored."""
     count = (2**53 - 1 if length == float("inf") else 0 if not math.isfinite(length)
              else min(max(int(length), 0), 2**53 - 1))
     # The engine's join takes no array-like of 2^32 elements or more, and its result is a
@@ -364,13 +385,6 @@ def _object_join(value) -> int | None:
     if count >= 2**32 or count - 1 > _MAX_STRING_LENGTH:
         raise RecordRefused("join-length")
     return count
-
-
-def _object_string(value) -> str:
-    """``String`` of an object of a clone: the object tag where it is not
-    joined, and otherwise what the walk spells, which expands a join over
-    its own stack."""
-    return "[object Object]" if _object_join(value) is None else _to_string(value)
 
 
 def _concat(*parts) -> str:

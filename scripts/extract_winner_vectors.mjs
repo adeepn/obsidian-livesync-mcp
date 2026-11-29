@@ -1265,6 +1265,14 @@ try {
     for (let level = 0; level < 200; level++) nested = '{"__proto__":[' + nested + ']}';
     NAMED.push(['proto-nested-arrays', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[' + nested + ']}}\n']]);
   }
+  // A join whose length is an object joined the same way, nested as deep again: ToNumber
+  // converts that length before the elements are read, at every level; the innermost string is
+  // no number, so every join is empty and the revision is named by nothing.
+  {
+    let nested = '{"__proto__":["x"]}';
+    for (let level = 0; level < 200; level++) nested = '{"__proto__":["x"],"length":' + nested + '}';
+    NAMED.push(['proto-length-nested', ['{"_id":"n","_rev":"1-","_revisions":{"start":1,"ids":[' + nested + ']}}\n']]);
+  }
 
   function mulberry32(seed) {
     return () => {

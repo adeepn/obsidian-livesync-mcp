@@ -2063,6 +2063,12 @@ class TestConversionOfClonedObjects:
         ({"__proto__": {"1": ["y", "z"], "__proto__": ["x"], "length": 2}}, "x,y,z"),
         ({"__proto__": {"valueOf": 1, "__proto__": ["x"]}}, "x"),
         ({"__proto__": {"join": 0, "__proto__": ["x"]}}, "[object Object]"),
+        # A length that is an object or an array is converted for the number it gives.
+        ({"__proto__": ["x"], "length": {"__proto__": ["3"]}}, "x,,"),
+        ({"__proto__": ["x"], "length": [{"__proto__": ["3"]}]}, "x,,"),
+        ({"__proto__": ["x", "y", "z"], "length": {"__proto__": ["2.7"]}}, "x,y"),
+        ({"__proto__": ["x", "y"], "length": {"__proto__": ["q", "r"]}}, ""),
+        ({"__proto__": ["x", "y"], "length": {"valueOf": "4"}}, ""),
     ])
     def test_a_join_through_the_prototype(self, shape, spelled):
         from revision_tree import _cloned, _to_string
@@ -2073,6 +2079,9 @@ class TestConversionOfClonedObjects:
         {"__proto__": {"__proto__": None}},
         {"__proto__": {"toString": "s", "__proto__": ["x"]}},
         {"__proto__": ["x"], "toString": 5},
+        {"__proto__": ["x"], "length": {"__proto__": ["x"], "toString": 1}},
+        {"__proto__": ["x"], "length": {"__proto__": None}},
+        {"__proto__": ["x"], "length": {"toString": ["2"]}},
     ])
     def test_the_conversions_without_a_callable_to_string_are_refused(self, shape):
         from revision_tree import _cloned, _to_string
@@ -2116,6 +2125,21 @@ class TestConversionOfClonedObjects:
         with pytest.raises(ValueError, match="doc-validation"):
             parse_record({"_id": "n", "_rev": "1-a", "_other": 7, "_revisions": {"start": 1, "ids": ["a"]}},
                          new_edits=False)
+
+    @pytest.mark.parametrize("levels", [200, 250])
+    @pytest.mark.parametrize("as_array", [False, True])
+    def test_a_length_nested_to_the_budget_is_converted_over_the_same_frames(self, store, levels, as_array):
+        # Each level an object whose prototype is an array and whose length is the next
+        # level, the object itself or the one-element array holding it: ToNumber converts
+        # that length for every join, as deep as the decoder admits, without a call stack.
+        nested = {"__proto__": ["x"]}
+        for _ in range(levels):
+            nested = {"__proto__": ["x"], "length": [nested] if as_array else nested}
+        store.apply_journal(JOURNAL_1, {}, [
+            {"_id": "n.md", "_rev": "1-a", "type": "plain", "path": "n.md", "children": [],
+             "_revisions": {"start": 1, "ids": [nested]}}])
+        assert store.raw_get("n.md")["_rev"] == "1-"
+        assert store._kept("n.md", store._tree("n.md")) == ("1-", False)
 
     @pytest.mark.parametrize("levels", [200, 250])
     def test_an_object_nested_to_the_budget_is_converted_over_one_stack(self, store, levels):
