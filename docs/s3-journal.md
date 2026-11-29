@@ -65,9 +65,10 @@ received as the chunk document a device's decoder makes of it: a chunk the
 state holds is kept as it is, and two records for one chunk in a file refuse
 the file. A chunk is held as a document; no file is written for it. Every new revision
 the peer publishes takes the base a device's file save takes, the revision
-the plugin's path read gives, and descends from it: over a revision-deleted
-winner too, and where the tree does not name that revision, as a new root
-above its hash. The document a save publishes is the one a device's file
+the plugin's path read gives or, where that read gives none, the object a raw
+`get` supplies as the plugin's writer takes it, and descends from it: over a
+revision-deleted winner too, and where the tree does not name that revision,
+as a new root above its hash. The document a save publishes is the one a device's file
 save writes, built from the file alone (`children`, `_id`, `path`, `ctime`,
 `mtime`, `size`, `type`, `eden`); the base gives its revision and, the peer
 having no file to read a creation time from, its `ctime`, and nothing else.

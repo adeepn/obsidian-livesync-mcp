@@ -454,13 +454,27 @@ engine-dependent tree or record, which the peer refuses (see
 under Node's engine (each code point `Number` trims, alone and around a number;
 numeric spellings; digit strings of 300 to 5,000 digits; random strings over
 the characters that can matter) and the result of the plugin's own save,
-write and delete paths over seventy-four starting states (a file save carries
-into `put(newDoc, {force: true})` the revision its path read gives, or none:
-`save`; a legacy write takes the `_rev` a raw `get` supplies: `write`; a
-deletion puts the object that `get` returned, a legacy note marked revision-deleted and a plain or new note marked deleted, and writes nothing for a leaf or a type it does not know: `delete`;
-core turns a forced put into an explicit revision with a random id, so the
-base the operation read, the generation the put named and the chain the plugin then
-reads back, the document it was written into, the conflicts it left — the
+write and delete over seventy-four starting states. Each is made by the
+plugin's own writer and deleter, `putDBEntry` and `deleteDBEntryByPath`
+(`C:src/managers/EntryManager/EntryManagerImpls.ts`): two spans of that
+module, taken from the pinned source and checked against the pin as the path
+read is, evaluated in a context holding what they use beside the database —
+the path identity and the file filter, the read scope and the serialized
+lock, the missing-document test, the text `Blob`, the log and its levels, and
+a clock fixed at one value. The chunks a save names are a seam: the file's
+content is the oracle's own and the splitter's answer for it is given, so
+the writer puts no chunk. The database is the published one, and what the
+plugin hands it is recorded as handed. A file save gives the writer the
+revision its path read gives, or none (`save`); given none, the writer
+writes as a legacy store does — a falsy base is the "latest" target
+(`…:178-184,291-304`) — over the `_rev` a raw `get` supplies, and without one
+where that `get` reports the document missing. A legacy write names no base
+(`write`). A deletion
+puts the object that `get` returned, a legacy note marked revision-deleted and a plain or new note marked deleted, and writes nothing for a leaf or a type it does not know (`delete`).
+The writer and the deleter put through `put(doc, {force: true})`, and core turns a forced put into an explicit revision with a random id, so the
+document the plugin handed (its members in a fixed order; `null` where the
+plugin handed nothing), the base the operation read, the generation the put
+named and the chain the plugin then reads back, the conflicts it left — the
 revision written standing behind a placeholder wherever its id is named — and
 what a raw `get` of that document returns afterwards are recorded, each under
 `idb` and `level` as `{base, value}`; where the published database throws inside

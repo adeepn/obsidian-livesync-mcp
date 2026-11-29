@@ -60,9 +60,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Give every new revision the base a device's file save names, as a device
   does when a file is saved over an existing entry: the revision the
   plugin's path read gives, which does not read the tree, carried into the
-  `put`. Where the save names none, PouchDB attaches the write below a
-  winner the adapter kept deleted; a deletion takes the object a raw `get`
-  returns.
+  `put`. Where the path read gives none, the plugin's writer writes as a
+  legacy store does: over the object a raw `get` returns, and without a
+  revision where that `get` reports the note missing, in which case PouchDB
+  attaches the write below a winner the adapter kept deleted. A deletion
+  takes the object a raw `get` returns.
   Where the tree does not name the base's revision (`2-7` for the hash `7`),
   the new revision is a root above the hash it spells, as it is on a device;
   the leaves there stay as conflicts and a read with the chain succeeds
@@ -103,8 +105,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a number beyond every double beside a revision-deleted leaf whose hash is
   the string `null` gives two leaves one name in that tree, a device's
   `get` answers deleted, its listing still names the note and a write that
-  names no revision conflicts; the peer lists the note and refuses the
-  write. State written by builds of this change before the flag was kept
+  names no revision conflicts; the peer lists the note the same way, refuses
+  a write that names no revision, and a file saved over it names the revision
+  its path read gives, as on a device. State written by builds of this change before the flag was kept
   beside the name is set aside and rebuilt from the journal.
 - Read a note as the plugin's path read reads it (`getDBEntryMeta` with
   deleted documents included): a plain `get`, and where that answers
@@ -127,8 +130,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or untyped body as on any other: the plugin's read projects every
   member's data before it asks for a chunk. A string eden is indexed by
   its UTF-16 code units, as JavaScript indexes it. The oracle executes
-  the save over every starting state, beside the legacy write a raw `get`
-  bases.
+  the plugin's own writer and deleter over every starting state.
+- Write a save that names no revision of its own over the object a raw `get`
+  returns, as the plugin's writer does: given no base, `putDBEntry` writes
+  as a legacy store does (a falsy base is the "latest" target), over the
+  revision a raw `get` supplies and without one only where that `get`
+  reports the note missing. An entry whose content does not read, a leaf and
+  a type the plugin does not know are such saves; the peer refused them
+  where a device publishes a child of that revision. The document each write
+  hands the `put` is the plugin's own: the oracle evaluates its writer and
+  deleter from the pinned source, as it does its path read, runs them over
+  the published database and records what they hand it, and the peer's
+  record is held to it member for member.
 - Project a record's own `__proto__` member as the database's argument
   clone does: it never survives as a member. An object or null for it is
   the prototype the record is read through while the receive runs — a
