@@ -195,9 +195,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   alone, as a device's file save builds it, on both backends: `children`,
   `_id`, `path`, `ctime`, `mtime`, `size`, `type` and `eden`. The base gives
   its revision and, the peer having no file to read a creation time from,
-  its `ctime`, and nothing else; a legacy body's `data` is carried by a copy
-  or a rename, which does not split the content again. The peer had carried
-  every member of the base into the new document.
+  its `ctime`, and nothing else; a copy or a rename keeps the content's
+  chunks and a legacy body's `data`, as it does not split the content again,
+  and takes the other members from the source as they are, absent where the
+  source has them not. The peer had carried every member of the base into
+  the new document.
 - Write a number beyond every double as a device writes it: a stored body
   keeps it as its record arrived, and the record published over it carries
   `null`, as `JSON.stringify` makes of it. The peer had refused to publish

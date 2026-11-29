@@ -399,8 +399,11 @@ published database:
   and it stores a document body as JSON (`encode: safeJsonStringify`), where a
   number beyond every double is `null` and IDB keeps it. The level core also
   stores a body by sequence and never decodes a revision off a key, so it
-  reads a revision that holds a colon where IDB cannot. The corpus holds
-  fifty-six such cases (`level-ignored-kept-revision`; the nine `rev-*`
+  reads a revision that holds a colon where IDB cannot, and a slot's key that
+  holds a character beyond the basic plane before its last colon it reads
+  under the name it stored, where IDB cuts the key in UTF-16 code units. The
+  corpus holds sixty-one such cases (`level-ignored-kept-revision`; the five
+  `decoded-*` cases of such a key; the nine `rev-*`
   cases of a revision that holds a colon and the twenty-six `slot-collision*`
   cases of two documents whose id and revision spell one slot, seven of them
   records of two documents in one batch; `attachment-mapping-accumulates` and

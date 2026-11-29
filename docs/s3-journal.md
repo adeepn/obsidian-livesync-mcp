@@ -67,11 +67,16 @@ the file. A chunk is held as a document; no file is written for it. Every new re
 the peer publishes takes the base a device's file save takes, the revision
 the plugin's path read gives, and descends from it: over a revision-deleted
 winner too, and where the tree does not name that revision, as a new root
-above its hash. The document a save, a copy or a rename publishes is the one
-a device's file save writes, built from the file alone (`children`, `_id`,
-`path`, `ctime`, `mtime`, `size`, `type`, `eden`); the base gives its
-revision and, the peer having no file to read a creation time from, its
-`ctime`, and nothing else. A number beyond every double in a stored body is
+above its hash. The document a save publishes is the one a device's file
+save writes, built from the file alone (`children`, `_id`, `path`, `ctime`,
+`mtime`, `size`, `type`, `eden`); the base gives its revision and, the peer
+having no file to read a creation time from, its `ctime`, and nothing else.
+A copy or a rename publishes the same members, with the content's chunks as
+the peer holds them (it does not split the content again, so a legacy body's
+`data` goes with them), and takes `ctime`, `size`, `type` and `eden` from the
+source as they are: a source without one of them, a legacy or an untyped
+body, gives a destination without it, where a device would read it from the
+file. A number beyond every double in a stored body is
 written `null`, as `JSON.stringify` writes it. A deletion takes the object a raw `get` returns ([peer limits](peer-limitations.md), the slot a
 body is stored in). A successful write confirms publication, not that it will
 remain the winner.
