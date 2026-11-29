@@ -1876,9 +1876,15 @@ class TestKeptFlag:
         ({"type": "plain", "children": ["3"], "eden": "\U0001f600x"}, False),
         ({"type": "plain", "children": ["0"], "eden": "\ud83d"}, True),
         ({"type": "plain", "children": ["h:gone"], "eden": 7}, False),
-        # A legacy note reads as it is stored.
+        # A legacy or untyped body is metadata with no children, its eden kept and projected
+        # as any other's: a null member fails it; its stored children are not read.
         ({"type": "notes", "data": "legacy"}, True),
         ({}, True),
+        ({"type": "notes", "children": ["h:gone"]}, True),
+        ({"type": "notes", "eden": {"unused": None}}, False),
+        ({"eden": {"unused": None}}, False),
+        ({"type": "plain", "children": [], "eden": [None]}, False),
+        ({"type": "plain", "children": ["0"], "eden": ["x", None]}, False),
     ])
     def test_whether_an_entrys_content_reads_as_the_plugin_reads_it(self, store, entry, reads):
         store.apply_journal(JOURNAL_1, {}, [

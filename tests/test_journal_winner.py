@@ -488,7 +488,9 @@ def test_fixture_receives_through_the_published_database():
         "slot-collision-named-tombstone", "slot-collision-tombstone", "numeric-hash",
         "missing-body", "padded-tombstone", "colon-tombstone", "missing-tombstone",
         "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk",
-        "tombstone-eden-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
+        "tombstone-eden-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
+        "tombstone-legacy-eden-null", "tombstone-untyped-eden-null", "logical-deletion-eden-null",
+        "tombstone-eden-astral", "logical-deletion-eden-astral", "tombstone-encrypted-then-missing-chunk",
         "legacy-deleted-without-data",
         "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
@@ -547,10 +549,14 @@ def test_fixture_receives_through_the_published_database():
     # its chunks are taken as stored — one held with data that does not decode reads, a missing
     # one does not.
     hashed_writes = {"idb": ["absent", "colon-tombstone", "missing-tombstone", "tombstone-without-children",
-                             "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
+                             "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
+                             "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
+                             "tombstone-encrypted-then-missing-chunk",
                              "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"],
                      "level": ["absent", "missing-tombstone", "tombstone-without-children",
-                               "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
+                               "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
+                               "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
+                               "tombstone-encrypted-then-missing-chunk",
                                "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"]}
     # The content of a deleted entry reads as the plugin reads it: its children are spread, its
     # chunks of eden are taken first, and its other chunks are taken as stored — one held with
@@ -562,12 +568,16 @@ def test_fixture_receives_through_the_published_database():
     named = {"id": "n.md", "rev": "2-b"}
     assert [(saves[name]["base"], saves[name]["value"]["ok"]) for name in (
         "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk",
-        "tombstone-eden-chunk", "tombstone-eden-null", "tombstone-encrypted-then-missing-chunk",
+        "tombstone-eden-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
+        "tombstone-legacy-eden-null", "tombstone-untyped-eden-null", "logical-deletion-eden-null",
+        "tombstone-eden-astral", "logical-deletion-eden-astral", "tombstone-encrypted-then-missing-chunk",
         "legacy-deleted-without-data", "deleted-unknown-type", "tombstone-unknown-type",
         "deleted-leaf-type", "tombstone-leaf-type")] == [
-        (None, True), (named, True), (None, True), (named, True), (None, True), (None, True), (named, True),
+        (None, True), (named, True), (None, True), (named, True), (None, True), (None, True), (None, True),
+        (None, True), (None, False), (named, True), (named, True), (None, True), (named, True),
         (None, False), (None, True), (None, False), (None, True)]
-    assert all(saves[name]["value"]["status"] == 409 for name in ("deleted-unknown-type", "deleted-leaf-type"))
+    assert all(saves[name]["value"]["status"] == 409
+               for name in ("deleted-unknown-type", "deleted-leaf-type", "logical-deletion-eden-null"))
     for adapter in ("idb", "level"):
         assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
                 if (value := entry[adapter][op].get("value")) and value["ok"] and value["ids"]["hashed"]] == [
@@ -774,7 +784,10 @@ UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVI
               # so the save names no revision, and PouchDB answers a put without one over a
               # document the adapter does not keep deleted with a conflict.
               "deleted-unknown-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
-              "deleted-leaf-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
+              "deleted-leaf-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              # The data of every member of the entry's eden is read before its chunks are asked
+              # for; a null member fails the read, on a legacy or untyped body as on any other.
+              "logical-deletion-eden-null": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -783,7 +796,8 @@ BROKEN_DEVICE = {"exponent-tombstone", "exponent-tombstone-chain"}
 # A device marks an object that is not a live note too, another document's tombstone
 # in a shared slot included; the peer deletes live notes only (docs/peer-limitations.md,
 # deletion policy).
-NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone", "legacy-deleted-without-data"}
+NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone", "legacy-deleted-without-data",
+            "logical-deletion-eden-null", "logical-deletion-eden-astral"}
 # A deletion over a body that carries another path than its own document's: the plugin puts
 # that object as it is, a record its own rebuild check rejects; the peer refuses it.
 FOREIGN_DELETION = {"slot-collision-named-tombstone", "tie-below-every-uuid", "tie-inside-the-uuids",
@@ -1175,7 +1189,8 @@ async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_i
         await backend.close()
 
 
-@pytest.mark.parametrize("state", ["mixed", "tombstone-without-children", "eden-null", "unknown-type"])
+@pytest.mark.parametrize("state", ["mixed", "tombstone-without-children", "eden-null", "legacy-eden-null",
+                                    "unknown-type"])
 async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_path, state):
     # The destination of a copy or a rename is a file saved over whatever the destination
     # path holds: the same base a save names there, whatever the source is.
@@ -1188,6 +1203,8 @@ async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_pat
                                         '_deleted': True, '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
         "eden-null": [{'_id': 'n.md', '_rev': '2-b', 'type': 'plain', 'path': 'n.md', 'children': [],
                        'eden': {'unused': None}, '_deleted': True, '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
+        "legacy-eden-null": [{'_id': 'n.md', '_rev': '2-b', 'type': 'notes', 'path': 'n.md', 'eden': {'unused': None},
+                              'deleted': True, '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
         "unknown-type": [{'_id': 'n.md', '_rev': '2-b', 'type': 'weird', 'path': 'n.md',
                           '_revisions': {'start': 2, 'ids': ['b', 'a']}}],
     }[state]
@@ -1196,7 +1213,7 @@ async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_pat
         try:
             await backend.write_note("keep.md", "text", create=True)
             backend._store.apply_journal("seed", {}, seeds)
-            if state == "unknown-type":
+            if state in ("unknown-type", "legacy-eden-null"):
                 with pytest.raises(ValueError) as refused:
                     backend._store.put_base("n.md", "n.md")
                 assert refused.value.diagnostic.code is DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY
@@ -1247,7 +1264,7 @@ async def test_a_renamed_source_is_retired_over_the_object_a_raw_get_returns(tmp
 
 
 @pytest.mark.parametrize("state, drawn", [("absent", "uniform"), ("live", "uuid"), ("tombstone", "uuid"),
-                                          ("unreadable tombstone", "uniform")])
+                                          ("unreadable tombstone", "uniform"), ("legacy note with a null eden", "uniform")])
 async def test_the_id_of_a_revision_is_drawn_as_the_device_draws_it(tmp_path, monkeypatch, state, drawn):
     # Where a save carries a base, PouchDB names the revision by a uuid; where its put carries
     # none, PouchDB hashes the document, which the peer does not hold: it draws uniformly there.
@@ -1271,6 +1288,10 @@ async def test_the_id_of_a_revision_is_drawn_as_the_device_draws_it(tmp_path, mo
             backend._store.apply_journal("seed", {}, [
                 {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md", "children": ["h:missing"],
                  "_deleted": True, "_revisions": {"start": 2, "ids": ["b", "a"]}}])
+        elif state == "legacy note with a null eden":
+            backend._store.apply_journal("seed", {}, [
+                {"_id": "n.md", "_rev": "2-b", "type": "notes", "path": "n.md", "data": "text",
+                 "eden": {"unused": None}, "_deleted": True, "_revisions": {"start": 2, "ids": ["b", "a"]}}])
         await backend.write_note("n.md", "new", create=True, overwrite=True)
     finally:
         await backend.close()

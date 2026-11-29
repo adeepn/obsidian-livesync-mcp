@@ -1016,30 +1016,27 @@ class JournalStore:
         (``getDBEntryFromMeta``), which a file save reads before it names
         the base of a deleted entry.
 
-        A legacy note reads as it is stored. Any other entry asks the chunk
-        manager for the chunks it names and takes them as they are stored,
-        decoding nothing (``respondEntryFromMeta``): its ``children`` are
-        spread, which fails where the field is neither an array nor a
-        string; its ``eden`` is projected first, every member's ``data``
-        read whatever its chunk is named by, which fails where a member is
-        null; a chunk so made is taken as it is; every other chunk is read
-        by key and is available only where the listing gives a chunk
-        document for it (``DatabaseReadLayer``: a document that is not a
-        chunk document fails the read, a missing one is not available). A
-        failure is a ``ContentReadError``, and the read answers nothing.
+        The entry is first the metadata the path read makes of it
+        (``getDBEntryMetaByPath``): a legacy or untyped body is typed plain
+        with no children, any other keeps its children as stored; its eden
+        is kept. Then ``respondEntryFromMeta`` projects the eden — every
+        member's ``data`` is read, named by a chunk or not, and a null
+        member fails the read — asks the chunk manager for the chunks it
+        names and takes them as they are stored, decoding nothing. The
+        children are spread, which fails where the field is neither an
+        array nor a string; a chunk of the eden is taken as it is; every
+        other chunk is read by key and is available only where the listing
+        gives a chunk document for it (``DatabaseReadLayer``: a document
+        that is not a chunk document fails the read, a missing one is not
+        available). A failure is a ``ContentReadError``, and the read
+        answers nothing.
         """
         kind = served.get("type")
+        taken = _eden_projection(served.get("eden"))
+        if taken is None:
+            return False
         if not _js_truthy(kind) or kind == "notes":
             return True
-        eden = served.get("eden")
-        taken = set()
-        if _js_truthy(eden) and isinstance(eden, (dict, list, str)):
-            members = eden.items() if isinstance(eden, dict) else enumerate(_utf16_units(eden))
-            for key, member in members:
-                # `data.data` of the projection: null has no property to read.
-                if member is None:
-                    return False
-                taken.add(str(key))
         children = served.get("children")
         if isinstance(children, list):
             names = children
@@ -1339,6 +1336,30 @@ def _utf16_units(text: str) -> list:
     """A string as JavaScript indexes it: one member per UTF-16 code unit."""
     data = text.encode("utf-16-le", "surrogatepass")
     return [chr(int.from_bytes(data[at:at + 2], "little")) for at in range(0, len(data), 2)]
+
+
+def _eden_projection(eden) -> set | None:
+    """The keys of the chunks the plugin makes of an entry's eden
+    (``respondEntryFromMeta``): ``Object.entries`` of it, each member's
+    ``data`` read; ``None`` where a member is null, which fails the read.
+    An object's keys, an array's or a string's indexes (a string's by UTF-16
+    code unit); a value that is none of these gives none."""
+    if not _js_truthy(eden):
+        return set()
+    if isinstance(eden, dict):
+        members = eden.items()
+    elif isinstance(eden, list):
+        members = enumerate(eden)
+    elif isinstance(eden, str):
+        members = enumerate(_utf16_units(eden))
+    else:
+        return set()
+    taken = set()
+    for key, member in members:
+        if member is None:
+            return None
+        taken.add(str(key))
+    return taken
 
 
 def _path_readable(doc: dict) -> bool:

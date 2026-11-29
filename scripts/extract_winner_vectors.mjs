@@ -1372,6 +1372,21 @@ try {
     // the entry's children name.
     'tombstone-eden-null': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: [],
       eden: {unused: null}, _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // Eden as the plugin projects it: the data of every member is read, on a legacy or an
+    // untyped body as on any other, and a null member fails; a string is indexed by its
+    // UTF-16 code units, an array by its position.
+    'tombstone-eden-array-null': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: [], eden: [null],
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'tombstone-legacy-eden-null': [[{_id: 'n.md', _rev: '2-b', type: 'notes', path: 'n.md', eden: {unused: null},
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'tombstone-untyped-eden-null': [[{_id: 'n.md', _rev: '2-b', path: 'n.md', eden: {unused: null},
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'logical-deletion-eden-null': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: [],
+      eden: {unused: null}, deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'tombstone-eden-astral': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: ['1'], eden: '\u{1f600}',
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'logical-deletion-eden-astral': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: ['1'],
+      eden: '\u{1f600}', deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
     // A held chunk that is followed by a missing one: the read fails on the second.
     'tombstone-encrypted-then-missing-chunk': [[{_id: 'h:e', _rev: '1-e', type: 'leaf', data: 'enc'},
       {_id: 'n.md', _rev: '2-b', type: 'newnote', path: 'n.md', children: ['h:e', 'h:u'],
