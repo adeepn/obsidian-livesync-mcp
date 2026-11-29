@@ -1021,6 +1021,29 @@ class TestApplyJournal:
         assert store.processed(JOURNAL_1) is True
         store.close()
 
+    def test_a_verdict_of_the_document_a_replaced_slot_reads_is_dropped(self, store):
+        # Two documents whose id and revision spell one by-sequence slot: a body is read
+        # back with its id and revision decoded off the key, so the later one is what the
+        # earlier one's path reads. A non-text verdict cached for that document is stale
+        # once the slot is replaced, its revision being the same.
+        def leaf(doc_id, rev, text):
+            return {"_id": doc_id, "_rev": rev, "type": "leaf", "data": base64.b64encode(text.encode()).decode()}
+
+        store.apply_journal(JOURNAL_1, {}, [
+            leaf("h:k", "1-k", "x" * 50),
+            {"_id": "n::1-x", "_rev": "1-y", "type": "newnote", "path": "n.md", "children": ["h:k"],
+             "eden": {}, "_revisions": {"start": 1, "ids": ["y"]}},
+        ])
+        assert store.scan_newnote(store.winner("n::1-x"), 10) is None
+        store.apply_journal(JOURNAL_2, {}, [
+            leaf("h:t", "1-t", "needle"),
+            {"_id": "n", "_rev": "1-q", "type": "newnote", "path": "n.md", "children": ["h:t"], "eden": {},
+             "_revisions": {"start": 1, "ids": ["x::1-y"]}},
+        ])
+        doc = store.winner("n::1-x")
+        assert (doc["_rev"], doc["children"]) == ("1-y", ["h:t"])
+        assert store.scan_newnote(doc, 10) == "needle"
+
     def test_a_chunk_is_held_as_a_document_and_no_file_is_written(self, tmp_path):
         state = tmp_path / "state"
         store = JournalStore(state, PATH_IDENTITY_LEGACY)

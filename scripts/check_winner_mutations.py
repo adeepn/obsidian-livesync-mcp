@@ -334,11 +334,11 @@ MUTATIONS = {
         '    return doc_id + "::" + rev\n',
         '    return rev + "::" + doc_id\n'),
     'decoded-id-keeps-the-colon': ('journal_store',
-        '    body["_id"] = seq_key[:max(cut - 1, 0)]\n',
-        '    body["_id"] = seq_key[:cut]\n'),
+        '    return seq_key[:max(cut - 1, 0)], seq_key[cut + 1:]\n',
+        '    return seq_key[:cut], seq_key[cut + 1:]\n'),
     'decoded-revision-keeps-the-colon': ('journal_store',
-        '    body["_rev"] = seq_key[cut + 1:]\n',
-        '    body["_rev"] = seq_key[cut:]\n'),
+        '    return seq_key[:max(cut - 1, 0)], seq_key[cut + 1:]\n',
+        '    return seq_key[:max(cut - 1, 0)], seq_key[cut:]\n'),
     'decoded-at-the-first-colon': ('journal_store',
         '    cut = seq_key.rfind(":")\n',
         '    cut = seq_key.find(":")\n'),
@@ -552,6 +552,12 @@ MUTATIONS = {
     'join-ignores-the-objects-indexes': ('revision_tree',
         '        positions.update(index for key in node if (index := _array_index(key)) is not None and index < count)\n',
         '        pass\n'),
+    # A slot's replacement is read by the document its key decodes to as well: that
+    # document's cached verdict goes with the writer's.
+    'replaced-slot-keeps-the-decoded-verdict': ('journal_store',
+        '        self._conn.execute("DELETE FROM text_verdicts WHERE doc_id IN (?, ?)",\n'
+        '                           (_db_key(doc_id), _db_key(_decoded_name(_db_unkey(key))[0])))\n',
+        '        self._conn.execute("DELETE FROM text_verdicts WHERE doc_id=?", (_db_key(doc_id),))\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),

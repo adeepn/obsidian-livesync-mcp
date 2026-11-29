@@ -212,7 +212,11 @@ class _Slots:
             "INSERT OR REPLACE INTO docs(seq_key, doc_id, rev, doc_json) VALUES (?, ?, ?, ?)",
             (key, _db_key(doc_id), _db_key(rev), _dump_doc(body)),
         )
-        self._conn.execute("DELETE FROM text_verdicts WHERE doc_id=?", (_db_key(doc_id),))
+        # A body is read back with its id and revision decoded off the slot's key, so a
+        # document whose id and revision spell the same slot reads it too: a verdict cached
+        # for that document is stale once the slot is replaced, its revision being the same.
+        self._conn.execute("DELETE FROM text_verdicts WHERE doc_id IN (?, ?)",
+                           (_db_key(doc_id), _db_key(_decoded_name(_db_unkey(key))[0])))
         self.bodies[(doc_id, rev)] = body
 
     def drop_body(self, key: str) -> None:
@@ -259,13 +263,17 @@ def _seq_key(doc_id: str, rev: str) -> str:
     return doc_id + "::" + rev
 
 
+def _decoded_name(seq_key: str) -> tuple[str, str]:
+    """The document id and revision a slot's key spells: cut at its last colon."""
+    cut = seq_key.rfind(":")
+    return seq_key[:max(cut - 1, 0)], seq_key[cut + 1:]
+
+
 def _decoded(body: dict, seq_key: str) -> dict:
     """The body as that adapter hands it back (``decodeDoc``, `lib/index.js:75-83`):
     it stores no ``_id`` and ``_rev`` and reads both off the slot's key, cut at
     the key's last colon. A revision that holds a colon does not survive that."""
-    cut = seq_key.rfind(":")
-    body["_id"] = seq_key[:max(cut - 1, 0)]
-    body["_rev"] = seq_key[cut + 1:]
+    body["_id"], body["_rev"] = _decoded_name(seq_key)
     return body
 
 
