@@ -790,6 +790,7 @@ async def tombstoned(tmp_path):
 STATES = [entry["name"] for entry in FIXTURE["writes"]]
 # PouchDB answers a put over these with an error and writes nothing: a revision core
 # refuses, and a winner the tree names by a number no slot was stored under.
+NO_ADMITTED_BASE = DiagnosticCode.CANNOT_BE_WRITTEN_A_SAVE_OVER_THIS_ENTRY_NAMES_NO_REVISION_AND_THE_DEVICE_ANSWERS_IT_WITH_A_CONFLICT
 UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVISION,
               "missing-body": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "padded-tombstone": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
@@ -797,17 +798,19 @@ UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVI
               "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
-              # The plugin's path read returns nothing for a leaf or a type it does not know,
-              # so the save names no revision, and PouchDB answers a put without one over a
-              # document the adapter does not keep deleted with a conflict.
-              "deleted-unknown-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
-              "deleted-leaf-type": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              # Over these the entry's body is there and is no base a save admits: the
+              # plugin's path read returns nothing for a leaf or a type it does not know, or
+              # the entry's content does not read, so the save names no revision, and PouchDB
+              # answers a put without one over a document the adapter does not keep deleted
+              # with a conflict. The refusal says that, not that a body is missing.
+              "deleted-unknown-type": NO_ADMITTED_BASE,
+              "deleted-leaf-type": NO_ADMITTED_BASE,
               # The data of every member of the entry's eden is read before its chunks are asked
               # for; a null member fails the read, on a legacy or untyped body as on any other.
-              "logical-deletion-eden-null": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+              "logical-deletion-eden-null": NO_ADMITTED_BASE,
               # The database's clone drops an own __proto__ member of the record, so the
               # entry's eden does not hold the chunk its children name.
-              "logical-deletion-proto-eden-array": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY}
+              "logical-deletion-proto-eden-array": NO_ADMITTED_BASE}
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -1255,9 +1258,11 @@ async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_pat
             await backend.write_note("keep.md", "text", create=True)
             backend._store.apply_journal("seed", {}, seeds)
             if state in ("unknown-type", "legacy-eden-null"):
+                # The body is there and is no base a save admits: the device answers the put
+                # that names no revision with a conflict.
                 with pytest.raises(ValueError) as refused:
                     backend._store.put_base("n.md", "n.md")
-                assert refused.value.diagnostic.code is DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY
+                assert refused.value.diagnostic.code is NO_ADMITTED_BASE
                 storage.put_calls.clear()
                 with pytest.raises(StorageError):
                     await getattr(backend, f"{operation}_note")("keep.md", "n.md", overwrite=True)

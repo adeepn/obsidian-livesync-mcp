@@ -1021,8 +1021,17 @@ class JournalStore:
                 base = _served(self._body(doc_id, name) or {"_id": doc_id}, True)
                 base["_id"], base["_rev"] = doc_id, name
                 return base, True
+            # The put names no revision over a document the adapter does not keep
+            # deleted: PouchDB answers it with a conflict. Where the path read found
+            # no body at all, the winner's body is missing; where it found one — an
+            # entry its content read fails, or no entry for a type it does not know —
+            # the body is there and is no base a save admits.
+            if served is None:
+                raise NoteDecodeError(PublicDiagnostic(
+                    DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+                    paths=(DiagnosticPath(path, remote=True),)))
             raise NoteDecodeError(PublicDiagnostic(
-                DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
+                DiagnosticCode.CANNOT_BE_WRITTEN_A_SAVE_OVER_THIS_ENTRY_NAMES_NO_REVISION_AND_THE_DEVICE_ANSWERS_IT_WITH_A_CONFLICT,
                 paths=(DiagnosticPath(path, remote=True),)))
         raise NoteDecodeError(PublicDiagnostic(
             DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,

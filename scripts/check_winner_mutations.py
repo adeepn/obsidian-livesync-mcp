@@ -576,6 +576,10 @@ MUTATIONS = {
     'moved-document-carries-the-source': ('livesync_format',
         '            for key in ("children", "ctime", "size", "type", "eden", "data") if key in source}\n',
         '            for key, value in source.items() if key not in ("_rev", "_revisions")}\n'),
+    # A body that is no base a save admits is not a missing body.
+    'refusal-names-a-missing-body': ('journal_store',
+        '            if served is None:\n                raise NoteDecodeError(PublicDiagnostic(\n',
+        '            if True:\n                raise NoteDecodeError(PublicDiagnostic(\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),
