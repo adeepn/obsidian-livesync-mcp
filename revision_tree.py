@@ -1559,6 +1559,10 @@ def write_batch(rows: list, slots) -> None:
             if position[0] < len(records):
                 write_doc(records[position[0]], next_doc)
                 position[0] += 1
+            else:
+                # The document's records are served; a closure that still refers to this
+                # one holds no body.
+                records.clear()
         return next_doc
 
     for records in groups.values():
@@ -1566,6 +1570,11 @@ def write_batch(rows: list, slots) -> None:
 
     while queue:
         queue.popleft()()
+    # The closures above refer to one another, so they outlive this call until the
+    # cyclic collector takes them; the bodies they served are released here, batch by
+    # batch, and not with that collection.
+    queue.clear()
+    slots = None
 
 
 def revs_diff(request: dict, tree_of) -> dict:

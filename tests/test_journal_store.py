@@ -20,6 +20,7 @@ import math
 import os
 import sqlite3
 import threading
+import tracemalloc
 from pathlib import Path
 import unicodedata
 
@@ -468,6 +469,29 @@ class TestLegacyState:
             assert columns == {"seq_key", "doc_id", "rev", "doc_json"}
         finally:
             store.close()
+
+    def test_the_rebuild_holds_one_legacy_body_at_a_time(self, tmp_path):
+        # A replica of many gigabytes is not taken into memory again to be rebuilt:
+        # each body is read when its row's turn comes, and again only where it is
+        # kept aside.
+        self.legacy(tmp_path, [
+            revision(f"1-h{index:03d}", [f"h{index:03d}"], _id=f"n{index:03d}.md", type="plain",
+                     path=f"n{index:03d}.md", children=[], data="x" * (1024 * 1024))
+            for index in range(40)])
+        tracemalloc.start()
+        try:
+            store = JournalStore(tmp_path, PATH_IDENTITY_LEGACY)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        try:
+            assert store.winner("n000.md")["data"] == "x" * (1024 * 1024)
+            assert store.winner("n039.md")["data"] == "x" * (1024 * 1024)
+        finally:
+            store.close()
+        # Forty bodies of a megabyte: held together they are forty megabytes at least;
+        # one at a time, a few.
+        assert peak < 20 * 1024 * 1024, peak
 
     def test_a_refused_legacy_batch_moves_the_state_aside(self, tmp_path):
         # A local document fails every batch it is in; the migration must not

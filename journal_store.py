@@ -539,9 +539,17 @@ class JournalStore:
             for statement in _CREATE_REVISIONS.split(";"):
                 if statement.strip():
                     self._conn.execute(statement)
-            rows = self._conn.execute(
-                "SELECT rowid, doc_id, gen, rev_hash, doc_json FROM docs_legacy ORDER BY rowid"
+            # The bodies are not held: each is read when its row's turn comes, and again
+            # only where it is kept aside, so that a replica of many gigabytes does not
+            # take as much memory again to be rebuilt.
+            identifiers = self._conn.execute(
+                "SELECT rowid, doc_id, gen, rev_hash FROM docs_legacy ORDER BY rowid"
             ).fetchall()
+
+            def legacy_body(rowid):
+                return self._conn.execute(
+                    "SELECT doc_json FROM docs_legacy WHERE rowid = ?", (rowid,)).fetchone()[0]
+
             # Which by-sequence slot, as it is spelled in the table, holds whose body, so
             # that a legacy row whose body is overwritten, compacted or never kept is kept
             # aside before the old table goes.
@@ -577,12 +585,13 @@ class JournalStore:
     PRIMARY KEY (doc_id, gen, rev_hash)
 )""")
                 archived.add(index)
-                _, old_id, old_gen, old_hash, old_json = rows[index]
+                rowid, old_id, old_gen, old_hash = identifiers[index]
                 self._conn.execute(
                     "INSERT OR REPLACE INTO legacy_bodies(doc_id, gen, rev_hash, doc_json)"
-                    " VALUES (?, ?, ?, ?)", (old_id, old_gen, old_hash, old_json))
+                    " VALUES (?, ?, ?, ?)", (old_id, old_gen, old_hash, legacy_body(rowid)))
 
-            for index, (_, doc_id, gen, rev_hash, doc_json) in enumerate(rows):
+            for index, (rowid, doc_id, gen, rev_hash) in enumerate(identifiers):
+                doc_json = legacy_body(rowid)
                 doc = json.loads(doc_json)
                 # A stub may name an attachment a row replayed just before stored.
                 plan = plan_file([doc], self._tree, has_attachment=self._has_attachment)

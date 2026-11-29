@@ -588,6 +588,18 @@ MUTATIONS = {
     # An integer a device's numbers cannot hold exactly is the double they hold.
     'integers-kept-exact': ('wire_encoding',
         '            return int(number) if math.isfinite(number) else None\n', '            return item\n'),
+    # A body kept aside is the one of its own row.
+    'legacy-body-of-another-row': ('journal_store',
+        '                rowid, old_id, old_gen, old_hash = identifiers[index]\n',
+        '                rowid, old_id, old_gen, old_hash = identifiers[(index + 1) % len(identifiers)]\n'),
+    # The batch writer releases the bodies it served when it returns.
+    'batch-keeps-its-slots': ('revision_tree',
+        '    queue.clear()\n    slots = None\n', '    queue.clear()\n'),
+    'batch-keeps-its-records': ('revision_tree',
+        '                records.clear()\n', '                pass\n'),
+    'legacy-bodies-held': ('journal_store',
+        '                "SELECT rowid, doc_id, gen, rev_hash FROM docs_legacy ORDER BY rowid"\n            ).fetchall()\n',
+        '                "SELECT rowid, doc_id, gen, rev_hash, doc_json FROM docs_legacy ORDER BY rowid"\n            ).fetchall()\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),
