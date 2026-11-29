@@ -125,6 +125,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   nothing for, a leaf or a type it does not know, is one no revision is
   named over. The oracle executes the save over every starting state,
   beside the legacy write a raw `get` bases.
+- Retire the source of a rename over the object a raw `get` returns, as a
+  device deletes a file that is gone. Where that object is no live note
+  the source stays, as it stays on a device; the destination is saved
+  all the same.
 - Stop at the first stored document of an ignore file's names in the S3
   journal backend, as the CouchDB backend does and as a device has one
   file. One that is deleted or cannot be read is an absent ignore file;
