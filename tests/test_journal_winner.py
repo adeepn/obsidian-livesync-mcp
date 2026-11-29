@@ -1618,3 +1618,61 @@ async def test_a_number_beyond_every_double_is_written_as_a_device_writes_it(tmp
                 assert (await backend.get_meta(path))["ctime"] == 0
     finally:
         await backend.close()
+
+
+# -- A chunk a release before chunk documents held as a file only ----------------
+
+
+def soft_deleted_over_a_legacy_chunk(backend, content=b"legacy body"):
+    chunk = chunk_id_for("legacy")
+    if content is not None:
+        chunk_file = backend._store._chunk_path(chunk)
+        chunk_file.parent.mkdir(parents=True, exist_ok=True)
+        chunk_file.write_bytes(content)
+    backend._store.apply_journal("old", {}, [{"_id": "n.md", "_rev": "1-a", "type": "plain", "path": "n.md",
+                                               "children": [chunk], "deleted": True,
+                                               "_revisions": {"start": 1, "ids": ["a"]}}])
+    return chunk
+
+
+@pytest.mark.parametrize("operation", ["recreate", "copy", "rename"])
+async def test_a_deleted_note_whose_chunks_are_legacy_files_is_written_over_as_any_note(tmp_path, operation):
+    # The peer holds a chunk a release before chunk documents wrote as a file alone; the
+    # device holds it as a chunk document. A soft-deleted note that names it reads on the
+    # device, so a save over it names the deleted revision as its base and publishes a child
+    # of it (fixture: the save over `logical-deletion`). The peer's own reader takes the
+    # file; the base of the save takes it too.
+    backend, storage = await write_backend(tmp_path)
+    try:
+        chunk = soft_deleted_over_a_legacy_chunk(backend)
+        assert backend._store._tree(chunk) is None and backend._store._content_reads(backend._store.winner("n.md"))
+        if operation == "recreate":
+            result = await backend.write_note("n.md", "new", create=True, overwrite=True)
+            path = "n.md"
+        else:
+            await backend.write_note("keep.md", "text", create=True)
+            await getattr(backend, f"{operation}_note")("keep.md", "n.md", overwrite=True)
+            path, result = "n.md", await backend.get_meta("n.md")
+        # The last journal published: a copy or a rename published the note it moved first.
+        record = parse_journal(inflate_journal(storage.put_calls[-1][1])).docs[0]
+        assert record["_id"] == "n.md" and record["_revisions"]["ids"][1:] == ["a"]
+        assert named_as_a_uuid(record["_rev"]) and (await backend.read_note("n.md"))["text"] in ("new", "text")
+    finally:
+        await backend.close()
+
+
+@pytest.mark.parametrize("content", [None, b"\xff\xfe not utf-8"], ids=["missing", "unreadable"])
+async def test_a_deleted_note_whose_legacy_chunk_is_missing_or_unreadable_is_no_base(tmp_path, content):
+    # No file, or one that does not read: the entry's content does not read, the save names
+    # no revision, and the device answers that put with a conflict. The body is there, so
+    # the refusal does not say a body is missing.
+    backend, storage = await write_backend(tmp_path)
+    try:
+        soft_deleted_over_a_legacy_chunk(backend, content)
+        assert backend._store._content_reads(backend._store.winner("n.md")) is False
+        with pytest.raises(StorageError) as refused:
+            await backend.write_note("n.md", "new", create=True, overwrite=True)
+        assert refused.value.diagnostic.code is NO_ADMITTED_BASE
+        assert storage.put_calls == []
+    finally:
+        await backend.close()

@@ -1079,7 +1079,16 @@ class JournalStore:
                 continue
             tree = self._tree(name)
             if tree is None:
-                return False
+                # No chunk document names it: the device holds the chunk as one, and the
+                # peer holds it as the file a release before chunk documents wrote, which
+                # its own reader takes. A file that is not there, or does not read, is
+                # no chunk the read can take.
+                try:
+                    if self._legacy_chunk_data(name, served.get("path")) is None:
+                        return False
+                except (ValueError, OSError):
+                    return False
+                continue
             kept, deleted = self._kept(name, tree)
             body = None if deleted else self._body(name, kept)
             if body is None or body.get("type") != "leaf":
@@ -1292,7 +1301,7 @@ class JournalStore:
         datas: list[str] = []
         for child in children:
             try:
-                chunk_file = self._chunk_path(child)
+                self._chunk_path(child)
             except ValueError:
                 raise NoteDecodeError(PublicDiagnostic(DiagnosticCode.IS_CORRUPT_INVALID_CHUNK_REFERENCE, paths=(DiagnosticPath(path, remote=True),))) from None
             if child in inline:
@@ -1314,15 +1323,29 @@ class JournalStore:
                             and not _js_truthy(chunk_doc.get("deleted")) and isinstance(data, str)):
                         datas.append(data)
                         continue
-            elif chunk_file.is_file():
+            else:
                 # A chunk a release before chunk documents held as a file only.
-                try:
-                    datas.append(chunk_file.read_bytes().decode("utf-8"))
-                except (OSError, UnicodeDecodeError):
-                    raise NoteDecodeError(PublicDiagnostic(DiagnosticCode.IS_CORRUPT_UNREADABLE_CHUNK_FILE, paths=(DiagnosticPath(path, remote=True),))) from None
-                continue
+                legacy = self._legacy_chunk_data(child, path)
+                if legacy is not None:
+                    datas.append(legacy)
+                    continue
             raise NoteDecodeError(PublicDiagnostic(DiagnosticCode.IS_CORRUPT_A_CONTENT_CHUNK_IS_MISSING, paths=(DiagnosticPath(path, remote=True),)))
         return datas
+
+    def _legacy_chunk_data(self, chunk_id: str, path) -> str | None:
+        """The data of the chunk file a release before chunk documents wrote for
+        ``chunk_id``, or ``None`` where there is none; one that does not read
+        fails as :meth:`_chunk_datas` does. The reference is checked there."""
+        try:
+            chunk_file = self._chunk_path(chunk_id)
+        except ValueError:
+            return None
+        if not chunk_file.is_file():
+            return None
+        try:
+            return chunk_file.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise NoteDecodeError(PublicDiagnostic(DiagnosticCode.IS_CORRUPT_UNREADABLE_CHUNK_FILE, paths=(DiagnosticPath(path, remote=True),))) from None
 
     def iterate_notes(self, extension: str = ".md"):
         """Yield ``(winner_doc, text_or_None)`` for notes ending in ``extension``.
