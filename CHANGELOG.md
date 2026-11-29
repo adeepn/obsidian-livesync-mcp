@@ -134,7 +134,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the prototype the record is read through while the receive runs — a
   deletion flag, a revision chain or children named there are the
   record's — and any other value is ignored; the stored body keeps the
-  record's own members. The peer had kept the member in the stored body,
+  record's own members. An object of the record is converted as
+  JavaScript converts it through that prototype: with null the conversion
+  fails and the batch is refused, with an array it is a join; attachments
+  the record reads there are not stored with the body. The peer had kept the member in the stored body,
   so an entry's eden held a chunk the device does not hold, or a null
   member the device never sees, and a file save named a base over it
   where the device names none, or the other way round.

@@ -238,7 +238,7 @@ script unless stated otherwise. No command in this table uses real storage.
 | `node scripts/probe_ingested_blob_size.mjs "$PARITY_COMMON" "$PARITY_WHEELS" "$PARITY_WHEELS_TGZ" "$PARITY_ORACLE/ingested_blob_size_upstream.json"` | `ingested_blob_size_upstream.json`; native ingestion/reflection with in-memory host seams | `test_ingested_blob_size.py`, `test_settings_matrix.py` |
 | `node scripts/probe_journal_checkpoints.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/journal-checkpoints.json"` | Scratch-only probe, no committed fixture; source hashes, native checkpoint assertions | Built-in assertions; `test_storage_journal.py` covers peer lifecycle |
 | `node scripts/probe_size_admission.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/size-admission.json"` | Scratch-only probe, no committed fixture; native rename/Blob-size assertions | Built-in assertions; `test_size_policy.py` covers peer admission |
-| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 638 cases received as 1226 journal files (430 named, 208 random), the device's view after every file (the name and deletion flag its listing goes by, and the plugin's own path read, included), the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's file save, its legacy write and its deletion over seventy states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
+| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 650 cases received as 1238 journal files (442 named, 208 random), the device's view after every file (the name and deletion flag its listing goes by, and the plugin's own path read, included), the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's file save, its legacy write and its deletion over seventy-one states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
 
 Coercion fixtures have distinct embedded recipe modes. Set only the named mode(s)
 for each invocation; do not inherit other `*_EDGES` variables:
@@ -416,7 +416,7 @@ published database:
   state that leads there.
 
 The corpus is seeded and deterministic (the generator builds it twice and
-compares the bytes): 638 cases as 1226 files — 430 named cases for every
+compares the bytes): 650 cases as 1238 files — 442 named cases for every
 refusal and corner, the hostile trees of three review rounds, all 24 orders of
 a branched tree as separate files and as one batch, histories around the
 revision limit, full-JSON and compact chunk documents (a held chunk, two
@@ -451,7 +451,7 @@ engine-dependent tree or record, which the peer refuses (see
 under Node's engine (each code point `Number` trims, alone and around a number;
 numeric spellings; digit strings of 300 to 5,000 digits; random strings over
 the characters that can matter) and the result of the plugin's own save,
-write and delete paths over seventy starting states (a file save carries
+write and delete paths over seventy-one starting states (a file save carries
 into `put(newDoc, {force: true})` the revision its path read gives, or none:
 `save`; a legacy write takes the `_rev` a raw `get` supplies: `write`; a
 deletion puts the object that `get` returned, a legacy note marked revision-deleted and a plain or new note marked deleted, and writes nothing for a leaf or a type it does not know: `delete`;
