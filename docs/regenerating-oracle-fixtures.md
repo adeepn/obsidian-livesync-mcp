@@ -238,7 +238,7 @@ script unless stated otherwise. No command in this table uses real storage.
 | `node scripts/probe_ingested_blob_size.mjs "$PARITY_COMMON" "$PARITY_WHEELS" "$PARITY_WHEELS_TGZ" "$PARITY_ORACLE/ingested_blob_size_upstream.json"` | `ingested_blob_size_upstream.json`; native ingestion/reflection with in-memory host seams | `test_ingested_blob_size.py`, `test_settings_matrix.py` |
 | `node scripts/probe_journal_checkpoints.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/journal-checkpoints.json"` | Scratch-only probe, no committed fixture; source hashes, native checkpoint assertions | Built-in assertions; `test_storage_journal.py` covers peer lifecycle |
 | `node scripts/probe_size_admission.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/size-admission.json"` | Scratch-only probe, no committed fixture; native rename/Blob-size assertions | Built-in assertions; `test_size_policy.py` covers peer admission |
-| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 650 cases received as 1238 journal files (442 named, 208 random), the device's view after every file (the name and deletion flag its listing goes by, and the plugin's own path read, included), the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's file save, its legacy write and its deletion over seventy-one states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
+| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 653 cases received as 1241 journal files (445 named, 208 random), the device's view after every file (the name and deletion flag its listing goes by, and the plugin's own path read, included), the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's file save, its legacy write and its deletion over seventy-one states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
 
 Coercion fixtures have distinct embedded recipe modes. Set only the named mode(s)
 for each invocation; do not inherit other `*_EDGES` variables:
@@ -400,7 +400,7 @@ published database:
   number beyond every double is `null` and IDB keeps it. The level core also
   stores a body by sequence and never decodes a revision off a key, so it
   reads a revision that holds a colon where IDB cannot. The corpus holds
-  fifty-three such cases (`level-ignored-kept-revision`; the nine `rev-*`
+  fifty-six such cases (`level-ignored-kept-revision`; the nine `rev-*`
   cases of a revision that holds a colon and the twenty-six `slot-collision*`
   cases of two documents whose id and revision spell one slot, seven of them
   records of two documents in one batch; `attachment-mapping-accumulates` and
@@ -416,7 +416,7 @@ published database:
   state that leads there.
 
 The corpus is seeded and deterministic (the generator builds it twice and
-compares the bytes): 650 cases as 1238 files — 442 named cases for every
+compares the bytes): 653 cases as 1241 files — 445 named cases for every
 refusal and corner, the hostile trees of three review rounds, all 24 orders of
 a branched tree as separate files and as one batch, histories around the
 revision limit, full-JSON and compact chunk documents (a held chunk, two
