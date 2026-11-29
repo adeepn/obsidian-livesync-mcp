@@ -115,7 +115,7 @@ REASONS = frozenset((
     "not-an-object", "invalid-rev", "missing-id", "invalid-id", "reserved-id",
     "doc-validation", "type-error", "non-finite-number", "missing-revision-id",
     "malformed-tree", "object-key-id", "invalid-chunk-record", "attachment-name",
-    "invalid-base64", "malformed-attachment", "missing-stub", "conflict",
+    "invalid-base64", "malformed-attachment", "missing-stub", "conflict", "join-length",
 ))
 
 
@@ -243,53 +243,19 @@ def _to_string_atom(value) -> str:
         return "[object Object]"
 
 
-def _object_string(value) -> str:
-    """``String`` of an object as the clone leaves it: ToPrimitive with the
-    default or the string hint, ``valueOf`` then ``toString`` or the other
-    way, and no member of a JSON record is callable.
-
-    ``Object.prototype.valueOf`` gives the object back and is passed over.
-    ``toString`` is looked up through the prototype: where the record or an
-    object on its chain has a member of that name, it is no function and the
-    conversion is a TypeError, as over any own ``toString``; where the chain
-    holds an array, it is ``Array.prototype.toString``, which joins the
-    object as an array-like over the length and the elements the chain gives
-    it; where the prototype is null there is neither, and the conversion is
-    a TypeError too. Otherwise it is ``Object.prototype.toString``.
-    """
-    if dict.__contains__(value, "toString"):
-        raise RecordRefused("type-error")
-    node = value.prototype
-    while node is not None and node is not _STANDARD:
-        if isinstance(node, list):
-            return _join_like(value, node)
-        if dict.__contains__(node, "toString"):
-            raise RecordRefused("type-error")
-        node = node.prototype
-    if node is None:
-        raise RecordRefused("type-error")
-    return "[object Object]"
-
-
-def _join_like(value, array: list) -> str:
-    """``Array.prototype.join`` over an object whose chain holds ``array``:
-    as many elements as the ``length`` read gives, each read through the
-    chain, null and undefined an empty string, commas between."""
-    length = _number(_get(value, "length"))
-    count = 0 if not math.isfinite(length) else min(max(int(length), 0), 2**53 - 1)
-    return ",".join(_to_string(_get(value, str(index))) if _get(value, str(index)) not in (None, UNDEFINED)
-                    else "" for index in range(count))
-
-
 def _to_string(value) -> str:
-    """ECMAScript ToString of a JSON value.
+    """ECMAScript ToString of a JSON value, the clone's objects included.
 
-    Array.prototype.toString joins with commas, and null and undefined become
-    empty. The walk keeps its own stack: the decoder admits a record nested
-    as deep as its budget, and a device's conversion does not depend on the
+    An array is joined as ``Array.prototype.toString`` joins it, and so is
+    an object whose chain holds an array and whose ``join`` is the array's
+    (:func:`_object_join`), over as many elements as the ``length`` it
+    reads gives; null and undefined elements are empty. Any other value is
+    spelled by :func:`_to_string_atom`. The walk keeps one stack for arrays,
+    such objects and their elements: the decoder admits a record nested as
+    deep as its budget, and a device's conversion does not depend on the
     depth of any call stack.
     """
-    if not isinstance(value, list):
+    if not isinstance(value, (list, _Object)):
         return _to_string_atom(value)
     out = []
     stack = [(value, True)]
@@ -297,16 +263,112 @@ def _to_string(value) -> str:
         item, expand = stack.pop()
         if not expand:
             out.append(item)
-        elif item is None or item is UNDEFINED:
             continue
+        count = None if item is None or item is UNDEFINED else _join_count(item)
+        if count is None:
+            if item is not None and item is not UNDEFINED:
+                # An element of a join that is null or undefined is empty.
+                out.append(_to_string_atom(item))
         elif isinstance(item, list):
-            for position in range(len(item) - 1, -1, -1):
-                if position < len(item) - 1:
+            for position in range(count - 1, -1, -1):
+                if position < count - 1:
                     stack.append((",", False))
                 stack.append((item[position], True))
         else:
-            out.append(_to_string_atom(item))
-    return "".join(out)
+            # An object joined as an array-like: its length may exceed anything the record
+            # holds, and every position the chain does not give reads undefined, an empty
+            # element. Only the positions it gives are walked; the others are commas.
+            previous, entries = 0, []
+            for position in _join_positions(item, count):
+                if position > previous:
+                    entries.append(("," * (position - previous), False))
+                entries.append((_join_element(item, position), True))
+                previous = position
+            if count - 1 - previous > 0:
+                entries.append(("," * (count - 1 - previous), False))
+            stack.extend(reversed(entries))
+    result = "".join(out)
+    if len(result) > _MAX_STRING_LENGTH:
+        raise RecordRefused("join-length")
+    return result
+
+
+def _join_positions(value, count: int) -> list:
+    """The positions below ``count`` an object joined as an array-like has an
+    element at: its own array-index members, and the elements of the array on
+    its chain."""
+    array = value.prototype
+    while isinstance(array, _Object):
+        array = array.prototype
+    positions = {index for key in value if (index := _array_index(key)) is not None and index < count}
+    positions.update(range(min(count, len(array))))
+    return sorted(positions)
+
+
+def _join_count(value) -> int | None:
+    """The elements ``Array.prototype.toString`` joins over ``value``: an
+    array's, an object of a clone's (:func:`_object_join`), or ``None``
+    where it is converted another way."""
+    if isinstance(value, list):
+        return len(value)
+    if isinstance(value, _Object):
+        return _object_join(value)
+    return None
+
+
+def _join_element(value, position: int):
+    """Element ``position`` of an array or of an object joined as one: the
+    object's read through its chain."""
+    return value[position] if isinstance(value, list) else _get(value, str(position))
+
+
+_MAX_STRING_LENGTH = 2**29 - 24
+"""The characters a string may hold on the device's engine (V8 on a 64-bit
+system): a join whose result would be longer is a RangeError there."""
+
+
+def _object_join(value) -> int | None:
+    """The elements ``Array.prototype.toString`` joins over an object of a
+    clone, or ``None`` where the object is converted another way.
+
+    ToPrimitive over the chain, ``valueOf`` then ``toString`` and no member
+    of a JSON record callable: ``Object.prototype.valueOf`` gives the object
+    back and is passed over; a member named ``toString``, on the object or
+    on an object of its chain, is no function, and with a null prototype
+    there is neither — both a TypeError. Otherwise ``toString`` is
+    ``Array.prototype``'s where the chain holds an array, else
+    ``Object.prototype``'s, whose object tag is the answer. The array's
+    ``toString`` joins the object unless a member named ``join``, there
+    too, is no function: then it is the object tag as well. The join reads
+    as many elements as ToLength gives the ``length`` it reads; a length the
+    engine's join refuses, or a result longer than its strings may be, fails
+    the conversion (``join-length``).
+    """
+    nodes = [value]
+    node = value.prototype
+    while isinstance(node, _Object):
+        nodes.append(node)
+        node = node.prototype
+    if node is None or any(dict.__contains__(member, "toString") for member in nodes):
+        raise RecordRefused("type-error")
+    if node is _STANDARD or any(dict.__contains__(member, "join") for member in nodes):
+        return None
+    length = _number(_get(value, "length"))
+    # ToLength: positive infinity is the largest length there is, NaN and the negative one none.
+    count = (2**53 - 1 if length == float("inf") else 0 if not math.isfinite(length)
+             else min(max(int(length), 0), 2**53 - 1))
+    # The engine's join takes no array-like of 2^32 elements or more, and its result is a
+    # string: the separators alone may be more than one may hold.
+    if count >= 2**32 or count - 1 > _MAX_STRING_LENGTH:
+        raise RecordRefused("join-length")
+    return count
+
+
+def _object_string(value) -> str:
+    """``String`` of an object of a clone: the object tag where it is not
+    joined, and otherwise what the walk spells, which expands a join over
+    its own stack."""
+    return "[object Object]" if _object_join(value) is None else _to_string(value)
 
 
 def _concat(*parts) -> str:
@@ -663,12 +725,18 @@ def parse_record(doc: object, *, new_edits: bool) -> dict:
     _check_id(doc_id)
     data, raw_deleted = {}, UNDEFINED
     for key, value in doc.items():
+        # The two tables are plain objects, looked up by ordinary property access: a key
+        # that names a member of Object.prototype finds the inherited function, which is
+        # truthy, in both — reserved, and kept in the stored body.
+        prototype_member = key in _OBJECT_PROTOTYPE
         if key[:1] != "_":
             data[key] = value
-        elif key not in _RESERVED_WORDS:
+        elif key not in _RESERVED_WORDS and not prototype_member:
             raise RecordRefused("doc-validation")
-        elif key in _DATA_WORDS:
-            data[key] = value
+        elif key in _DATA_WORDS or prototype_member:
+            if key != "__proto__":
+                # An own member of that name would have been the clone's setter.
+                data[key] = value
         elif key == "_deleted":
             raw_deleted = value
     return {"id": doc_id, "rev": _concat(generation, "-", new_rev_id), "tree": tree,
@@ -696,9 +764,11 @@ def _decode_base64(data: str) -> bytes:
 
 
 def _own_keys(value) -> list:
-    """``Object.keys`` of a JSON value: nothing for numbers and booleans."""
+    """``Object.keys`` of a JSON value: an object's array indices ascending,
+    then its other members in insertion order; nothing for numbers and
+    booleans."""
     if isinstance(value, dict):
-        return list(value)
+        return [key for key, member in _ordered_items(value)]
     if isinstance(value, (list, str)):
         return [str(index) for index in range(len(value))]
     return []
@@ -824,6 +894,11 @@ def _prepared(record: dict) -> dict:
     deleted record and keeps only the six keys PouchDB knows on every other
     attachment, in its order, which is the order the deterministic revision
     hash is taken over.
+
+    The record is changed in place and returned: it is the clone the
+    database made of it (:func:`_cloned`), never a caller's record, and the
+    attachments are changed where the record reads them — its own, or a
+    container on its chain, which stays that one's member.
     """
     attachments = record.get("_attachments", UNDEFINED)
     if _truthy(attachments):

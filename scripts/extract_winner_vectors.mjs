@@ -1193,6 +1193,37 @@ try {
     ['proto-start-null', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":{"__proto__":null},"ids":["b"]}}\n']],
     ['own-to-string-hash', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"toString":5}]}}\n']],
     ['own-value-of-hash', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"valueOf":5}]}}\n']],
+    // Array.prototype.toString joins unless the receiver's `join` is no function: a member of
+    // that name on the object or on its chain gives the object tag. Its own `toString` member,
+    // no function, fails the conversion first.
+    ['proto-join-own', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"join":null}]}}\n']],
+    ['proto-join-inherited', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":{"__proto__":["x"],"join":0}}]}}\n']],
+    ['proto-join-and-to-string', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"join":"y","toString":null}]}}\n']],
+    // The length the join reads: ToLength of it. Positive infinity is more than any array
+    // holds and the conversion fails; NaN, a negative number and null give no elements; a
+    // fraction is floored; an object is converted for it.
+    ['proto-length-infinity', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":"Infinity"}]}}\n']],
+    ['proto-length-1e21', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":1e21}]}}\n']],
+    ['proto-length-nan', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":"NaN"}]}}\n']],
+    ['proto-length-negative', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":-1}]}}\n']],
+    ['proto-length-fraction', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y","z"],"length":2.7}]}}\n']],
+    ['proto-length-null', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y"],"length":null}]}}\n']],
+    // The engine's own bounds: its join takes no array-like of 2^32 elements or more, and
+    // no result longer than its strings may be (2^29 - 24 characters on a 64-bit system).
+    ['proto-length-2-32', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":4294967296}]}}\n']],
+    ['proto-length-longest-string-plus-one', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":536870889}]}}\n']],
+    ['proto-length-object', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y"],"length":{"__proto__":["1"]}}]}}\n']],
+    ['proto-length-object-tag', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y"],"length":{"valueOf":2}}]}}\n']],
+    // A member named like a member of Object.prototype, kept as a member: the tables parseDoc
+    // looks the special keys up in are plain objects, where such a name finds the inherited
+    // function, truthy in both.
+    ['proto-define-getter', ['{"_id":"n","_rev":"1-a","__defineGetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
+    ['proto-define-setter', ['{"_id":"n","_rev":"1-a","__defineSetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
+    ['proto-lookup-getter', ['{"_id":"n","_rev":"1-a","__lookupGetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
+    ['proto-lookup-setter", ', ['{"_id":"n","_rev":"1-a","__lookupSetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
+    ['proto-named-data-members', ['{"_id":"n","_rev":"1-a","constructor":7,"hasOwnProperty":8,"valueOf":9,"toString":10,"isPrototypeOf":11,"propertyIsEnumerable":12,"toLocaleString":13,"_revisions":{"start":1,"ids":["a"]}}\n']],
+    // Attachments whose names are array indices are cleaned in Object.keys order.
+    ['attachments-numeric-names', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":{"10":{"data":"YQ==","content_type":"a"},"2":{"data":"Yg==","content_type":"b"},"b":{"data":"Yw==","content_type":"c"}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
     // Attachments the record reads through its prototype: cleanDocs changes them where they
     // are, on the prototype's container, and the body stored has none of its own.
     ['proto-attachments', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":{"_attachments":{"a":{"data":"YQ==","content_type":"text/plain"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
@@ -1212,6 +1243,14 @@ try {
   for (let index = 0; index < permutations.length; index++) {
     NAMED.push(['perm' + index, permutations[index].map(record => [record])]);
     NAMED.push(['batch' + index, [permutations[index]]]);
+  }
+  // An object nested as the decoder's budget admits, each level an object whose prototype
+  // is an array holding the next: converted, it is the innermost string. Spelled as a frame,
+  // since in an object literal that member would set the prototype.
+  {
+    let nested = '"x"';
+    for (let level = 0; level < 200; level++) nested = '{"__proto__":[' + nested + ']}';
+    NAMED.push(['proto-nested-arrays', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[' + nested + ']}}\n']]);
   }
 
   function mulberry32(seed) {

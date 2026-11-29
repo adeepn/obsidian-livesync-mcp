@@ -2034,3 +2034,151 @@ class TestArgumentClone:
              "__proto__": {"children": ["h:k"]}, "_revisions": {"start": 2, "ids": ["b", "a"]}}])
         body = store.raw_get("n.md")
         assert "children" not in body and "__proto__" not in body
+
+
+class TestConversionOfClonedObjects:
+    """An object of a cloned record is converted as JavaScript converts it
+    through the prototype it names, over one stack; a join reads the length
+    the chain gives, within the engine's own bounds; the record's own keys
+    are enumerated as ``Object.keys`` does; a member named like a member of
+    ``Object.prototype`` is kept."""
+
+    @pytest.mark.parametrize("shape, spelled", [
+        ({"__proto__": ["x"], "join": None}, "[object Object]"),
+        ({"__proto__": {"__proto__": ["x"], "join": 0}}, "[object Object]"),
+        ({"__proto__": ["x", "y", "z"], "length": 2.7}, "x,y"),
+        ({"__proto__": ["x"], "length": "NaN"}, ""),
+        ({"__proto__": ["x"], "length": -1}, ""),
+        ({"__proto__": ["x", "y"], "length": None}, ""),
+        ({"__proto__": ["x", "y"], "length": {"valueOf": 2}}, ""),
+        ({"__proto__": ["x", "y"], "length": {"__proto__": ["1"]}}, "x"),
+    ])
+    def test_a_join_through_the_prototype(self, shape, spelled):
+        from revision_tree import _cloned, _to_string
+        assert _to_string(_cloned(shape)) == spelled
+
+    def test_a_long_join_spells_the_positions_the_chain_does_not_give_as_commas(self):
+        # A million elements, one of them there: only the positions the chain gives are
+        # walked, the rest are separators; the device spells the same string.
+        from revision_tree import _cloned, _to_string
+        assert _to_string(_cloned({"__proto__": ["x"], "length": 1_000_000})) == "x" + "," * 999_999
+        spelled = _to_string(_cloned({"__proto__": ["x", "y"], "length": 1_000_000, "999999": "z"}))
+        assert spelled[:3] == "x,y" and spelled.endswith(",z") and len(spelled) == 1_000_002
+
+    @pytest.mark.parametrize("length", ["Infinity", "1e400", 2**32, 2**53 - 1, 536870889])
+    def test_the_joins_the_engine_refuses(self, length):
+        from revision_tree import _cloned, _to_string
+        with pytest.raises(ValueError, match="join-length"):
+            _to_string(_cloned({"__proto__": ["x"], "length": length}))
+
+    def test_a_result_longer_than_a_string_may_be_is_refused_as_it_is_built(self):
+        # Two elements of 300 million characters: the separators fit, the result does not.
+        from revision_tree import _cloned, _to_string
+        text = "x" * 300_000_000
+        with pytest.raises(ValueError, match="join-length"):
+            _to_string(_cloned({"__proto__": ["x"], "length": 2, "0": text, "1": text}))
+
+    def test_own_keys_follow_object_keys(self):
+        from revision_tree import _own_keys
+        assert _own_keys({"2": {}, "10": {}, "b": {}, "1": {}, "-1": {}, "01": {}}) == [
+            "1", "2", "10", "b", "-1", "01"]
+
+    def test_a_member_named_like_a_prototype_member_is_kept(self):
+        from revision_tree import parse_record
+        for name in ("__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__",
+                     "constructor", "hasOwnProperty", "valueOf", "toString", "isPrototypeOf",
+                     "propertyIsEnumerable", "toLocaleString"):
+            info = parse_record({"_id": "n", "_rev": "1-a", name: 7, "_revisions": {"start": 1, "ids": ["a"]}},
+                                new_edits=False)
+            assert info["data"] == {name: 7}, name
+        with pytest.raises(ValueError, match="doc-validation"):
+            parse_record({"_id": "n", "_rev": "1-a", "_other": 7, "_revisions": {"start": 1, "ids": ["a"]}},
+                         new_edits=False)
+
+    @pytest.mark.parametrize("levels", [200, 250])
+    def test_an_object_nested_to_the_budget_is_converted_over_one_stack(self, store, levels):
+        # Each level an object whose prototype is an array holding the next: the decoder
+        # admits the record, and the conversion walks it without a call stack of its own.
+        nested = "x"
+        for _ in range(levels):
+            nested = {"__proto__": [nested]}
+        store.apply_journal(JOURNAL_1, {}, [
+            {"_id": "n.md", "_rev": "1-a", "type": "plain", "path": "n.md", "children": [],
+             "_revisions": {"start": 1, "ids": [nested]}}])
+        assert store.raw_get("n.md")["_rev"] == "1-x"
+        assert store._kept("n.md", store._tree("n.md")) == ("1-x", False)
+        # The tree names the leaf by the object as it comes back from storage.
+        assert [leaf["_rev"] for leaf in store.leaves("n.md")] == ["1-[object Object]"]
+
+
+class TestCleaningLifecycle:
+    """``_prepared`` changes the clone the database made of a record, never
+    a caller's record: the attachment container it cleans is the clone's
+    own or one on the clone's chain, and the records handed to the plan
+    are left as they were, those nested included."""
+
+    @staticmethod
+    def snapshot(value):
+        return json.dumps(value, sort_keys=True)
+
+    def test_the_clone_is_cleaned_and_the_callers_records_are_not(self, monkeypatch):
+        import revision_tree
+        prepared, original = [], revision_tree._prepared
+
+        def spy(record):
+            cleaned = original(record)
+            # Taken now: the attachment objects are changed again when they are admitted.
+            prepared.append((record, json.loads(json.dumps(cleaned))))
+            return cleaned
+
+        monkeypatch.setattr(revision_tree, "_prepared", spy)
+        chunk = {"_id": "h:k", "_rev": "1-k", "type": "leaf", "data": "x",
+                 "_attachments": {"a": {"data": "YQ==", "content_type": "t", "extra": 1}}}
+        inherited = {"data": "YQ==", "content_type": "t", "extra": 1}
+        note = {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md", "children": [],
+                "_attachments": {"a": {"data": "YQ==", "content_type": "t", "extra": 1}},
+                "__proto__": {"_attachments": {"b": inherited}},
+                "_revisions": {"start": 2, "ids": ["b", "a"]}}
+        other = {"_id": "o.md", "_rev": "2-b", "type": "plain", "path": "o.md", "children": [],
+                 "__proto__": {"_attachments": {"b": dict(inherited)}},
+                 "_revisions": {"start": 2, "ids": ["b", "a"]}}
+        records = [chunk, note, other]
+        before = [self.snapshot(record) for record in records]
+        plan = revision_tree.plan_file(records, lambda doc_id: None)
+        assert plan.failed is None and len(prepared) == 3
+        from revision_tree import _Object
+        for record, (clone, cleaned) in zip(records, prepared):
+            assert isinstance(clone, _Object) and clone is not record
+            assert all(clone[key] is not record.get(key) for key in clone if isinstance(clone[key], (dict, list)))
+        # cleanDocs keeps the six keys it knows, on the container the record reads.
+        assert prepared[0][1]["_attachments"] == {"a": {"data": "YQ==", "content_type": "t"}}
+        assert prepared[1][1] == {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md", "children": [],
+                                  "_attachments": {"a": {"data": "YQ==", "content_type": "t"}},
+                                  "_revisions": {"start": 2, "ids": ["b", "a"]}}
+        # A record with no attachments of its own reads the prototype's: that container is
+        # the clone of the prototype's, cleaned where it is, and no own member is made.
+        clone, cleaned = prepared[2]
+        assert dict(cleaned) == {"_id": "o.md", "_rev": "2-b", "type": "plain", "path": "o.md", "children": [],
+                                "_revisions": {"start": 2, "ids": ["b", "a"]}}
+        assert clone.prototype["_attachments"] == {"b": {"data": "YQ==", "content_type": "t"}}
+        assert clone.prototype["_attachments"] is not other["__proto__"]["_attachments"]
+        # The record with its own container never reads the prototype's: that one is left as it is.
+        assert prepared[1][0].prototype["_attachments"] == {"b": {"data": "YQ==", "content_type": "t", "extra": 1}}
+        assert [self.snapshot(record) for record in records] == before
+
+    def test_a_refused_batch_leaves_the_callers_records_as_they_were(self):
+        import revision_tree
+        chunk = {"_id": "h:k", "_rev": "1-k", "type": "leaf", "data": "x"}
+        note = {"_id": "n.md", "_rev": "2-b", "type": "plain", "path": "n.md", "children": [],
+                "_attachments": {"_x": {"data": "YQ==", "content_type": "t"}},
+                "_revisions": {"start": 2, "ids": ["b", "a"]}}
+        before = [self.snapshot(chunk), self.snapshot(note)]
+        # The metadata batch is refused after its checks; the chunk batch, refused, is raised.
+        plan = revision_tree.plan_file([chunk, note], lambda doc_id: None)
+        assert plan.failed == "metadata-write" and plan.refusal.reason == "attachment-name"
+        misnamed = {"_id": "h:k", "_rev": "1-k", "type": "leaf", "data": "x",
+                    "_attachments": {"_x": {"data": "YQ==", "content_type": "t"}}}
+        before_misnamed = self.snapshot(misnamed)
+        with pytest.raises(ValueError, match="attachment-name"):
+            revision_tree.plan_file([misnamed], lambda doc_id: None)
+        assert [self.snapshot(chunk), self.snapshot(note), self.snapshot(misnamed)] == before + [before_misnamed]
