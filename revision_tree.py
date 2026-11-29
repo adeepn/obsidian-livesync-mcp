@@ -255,18 +255,25 @@ def _to_string(value) -> str:
     or an array, which ``ToNumber`` converts before the elements are read.
     The decoder admits a record nested as deep as its budget, and a
     device's conversion does not depend on the depth of any call stack.
+
+    A result may hold at most as many UTF-16 code units as a string holds
+    on the device's engine; the units are counted while the parts are
+    gathered and the separators are spelled only once the count passed.
     """
     if not isinstance(value, (list, _Object)):
         return _to_string_atom(value)
-    # A frame: what it has spelled, what is queued next, and the string a frame finished
-    # below it spelled, the length of the object queued as "count" in this one.
-    frames = [[[], [(value, True)], None]]
+    # A frame: the parts it has spelled — strings, and where separators go their number,
+    # so that nothing large is built before the length is known —, what is queued next,
+    # the string a frame finished below it spelled (the length of the object queued as
+    # "count" in this one), and the code units spelled so far.
+    frames = [[[], [(value, True)], None, 0]]
     while True:
-        out, stack, spelled = frame = frames[-1]
+        frame = frames[-1]
+        out, stack, spelled = frame[:3]
         if not stack:
-            result = "".join(out)
-            if len(result) > _MAX_STRING_LENGTH:
+            if frame[3] > _MAX_STRING_LENGTH:
                 raise RecordRefused("join-length")
+            result = "".join("," * part if isinstance(part, int) else part for part in out)
             frames.pop()
             if not frames:
                 return result
@@ -274,7 +281,9 @@ def _to_string(value) -> str:
             continue
         item, expand = stack.pop()
         if not expand:
+            # The separators before an element.
             out.append(item)
+            frame[3] += item
         elif expand == "count":
             frame[2] = None
             _queue_join(stack, item, _to_length(_string_number(spelled)))
@@ -284,13 +293,14 @@ def _to_string(value) -> str:
                      else len(item) if isinstance(item, list) else None)
             if isinstance(count, tuple):
                 stack.append((item, "count"))
-                frames.append([[], [(count[1], True)], None])
+                frames.append([[], [(count[1], True)], None, 0])
             elif count is None:
                 out.append("[object Object]" if isinstance(item, _Object) else _to_string_atom(item))
+                frame[3] += _utf16_length(out[-1])
             elif isinstance(item, list):
                 for position in range(count - 1, -1, -1):
                     if position < count - 1:
-                        stack.append((",", False))
+                        stack.append((1, False))
                     stack.append((item[position], True))
             else:
                 _queue_join(stack, item, count)
@@ -302,17 +312,23 @@ def _queue_join(stack, value, count: int):
 
     Its length may exceed anything the record holds, and every position the
     chain does not give reads undefined, an empty element: only the
-    positions it gives are queued, the others are commas.
+    positions it gives are queued, the others are counted as separators.
     """
     previous, entries = 0, []
     for position in _join_positions(value, count):
         if position > previous:
-            entries.append(("," * (position - previous), False))
+            entries.append((position - previous, False))
         entries.append((_join_element(value, position), True))
         previous = position
     if count - 1 - previous > 0:
-        entries.append(("," * (count - 1 - previous), False))
+        entries.append((count - 1 - previous, False))
     stack.extend(reversed(entries))
+
+
+def _utf16_length(text: str) -> int:
+    """The UTF-16 code units of a string, the length it has on the device's
+    engine: one for a character, two for one beyond the basic plane."""
+    return len(text) if text.isascii() else len(_units(text)) // 2
 
 
 def _join_positions(value, count: int) -> list:
@@ -336,8 +352,8 @@ def _join_element(value, position: int):
 
 
 _MAX_STRING_LENGTH = 2**29 - 24
-"""The characters a string may hold on the device's engine (V8 on a 64-bit
-system): a join whose result would be longer is a RangeError there."""
+"""The UTF-16 code units a string may hold on the device's engine (V8 on a
+64-bit system): a join whose result would be longer is a RangeError there."""
 
 
 def _object_join(value):
@@ -375,14 +391,14 @@ def _object_join(value):
 
 
 def _to_length(length: float) -> int:
-    """ToLength of a number, within the bounds the engine's join holds:
-    positive infinity is the largest length there is, NaN and the negative
-    one none, a fraction floored."""
+    """ToLength of a number, within the bound the engine's join holds on an
+    array-like: positive infinity is the largest length there is, NaN and
+    the negative one none, a fraction floored. A length of 2^32 or more
+    fails the join before any element is read; whether the result fits a
+    string is known only after the elements (:func:`_to_string`)."""
     count = (2**53 - 1 if length == float("inf") else 0 if not math.isfinite(length)
              else min(max(int(length), 0), 2**53 - 1))
-    # The engine's join takes no array-like of 2^32 elements or more, and its result is a
-    # string: the separators alone may be more than one may hold.
-    if count >= 2**32 or count - 1 > _MAX_STRING_LENGTH:
+    if count >= 2**32:
         raise RecordRefused("join-length")
     return count
 

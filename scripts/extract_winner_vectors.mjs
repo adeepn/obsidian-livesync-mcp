@@ -1212,6 +1212,9 @@ try {
     // no result longer than its strings may be (2^29 - 24 characters on a 64-bit system).
     ['proto-length-2-32', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":4294967296}]}}\n']],
     ['proto-length-longest-string-plus-one', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":536870889}]}}\n']],
+    // The bound is in UTF-16 code units: an element beyond the basic plane is two, so a
+    // join of as many code points as the bound holds is one unit past it.
+    ['proto-length-astral-limit', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["\\ud83d\\ude00"],"length":536870888}]}}\n']],
     ['proto-length-object', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y"],"length":{"__proto__":["1"]}}]}}\n']],
     ['proto-length-object-tag', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y"],"length":{"valueOf":2}}]}}\n']],
     // An object between the joined one and the array on its chain: the join reads every

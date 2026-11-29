@@ -2102,6 +2102,55 @@ class TestConversionOfClonedObjects:
         with pytest.raises(ValueError, match="join-length"):
             _to_string(_cloned({"__proto__": ["x"], "length": length}))
 
+    @pytest.mark.parametrize("shape, limit, spelled", [
+        # Exactly the bound in code units: taken.
+        ({"__proto__": ["😀", "x"], "length": 3}, 5, "😀,x,"),
+        ({"__proto__": ["😀", "😀"], "length": 2}, 5, "😀,😀"),
+        # More code units than that, as many code points as were taken above: refused.
+        ({"__proto__": ["😀", "x"], "length": 4}, 5, None),
+        # The separators are units too.
+        ({"__proto__": ["x", "x"], "length": 6}, 5, None),
+        (["😀", [["😀"]], "x"], 5, None),
+        (["😀", [["😀"]]], 5, "😀,😀"),
+    ])
+    def test_the_string_bound_is_counted_in_utf16_code_units(self, monkeypatch, shape, limit, spelled):
+        # A string on the device's engine holds at most so many UTF-16 code units, and a
+        # character beyond the basic plane is two of them; the bound is taken over the
+        # elements and the separators together.
+        import revision_tree
+        monkeypatch.setattr(revision_tree, "_MAX_STRING_LENGTH", limit)
+        value = revision_tree._cloned(shape)
+        if spelled is None:
+            with pytest.raises(ValueError, match="join-length"):
+                revision_tree._to_string(value)
+        else:
+            assert revision_tree._to_string(value) == spelled
+
+    def test_a_result_past_the_engines_string_bound_is_refused_before_it_is_built(self):
+        # The engine's own bound, 2^29 - 24 code units: an astral element and a length
+        # whose separators would make one unit more. The engine refuses it before it
+        # spells a string; so does the port, without building 500 million characters.
+        from revision_tree import _cloned, _to_string
+        with pytest.raises(ValueError, match="join-length"):
+            _to_string(_cloned({"__proto__": ["😀"], "length": 536870888}))
+        with pytest.raises(ValueError, match="join-length"):
+            _to_string(_cloned({"__proto__": ["x", "😀", None], "length": 536870887}))
+        # Two astral elements and as many code points as fit: one unit past the bound.
+        with pytest.raises(ValueError, match="join-length"):
+            _to_string(_cloned({"__proto__": ["😀", "😀"], "length": 536870886}))
+
+    def test_which_failure_names_the_join(self):
+        # The engine takes the length first: 2^32 or more is refused before any element
+        # is read. Whether the result fits a string is known only after the elements are
+        # converted, so an element that fails its conversion names that refusal.
+        from revision_tree import _cloned, _to_string
+        for length in (2**32, 2**53 - 1, "Infinity"):
+            with pytest.raises(ValueError, match="join-length"):
+                _to_string(_cloned({"__proto__": [{"toString": 5}], "length": length}))
+        for length in (5, 4294967295, 536870887, 536870889, 536870890):
+            with pytest.raises(ValueError, match="type-error"):
+                _to_string(_cloned({"__proto__": [{"toString": 5}, "x"], "length": length}))
+
     def test_a_result_longer_than_a_string_may_be_is_refused_as_it_is_built(self):
         # Two elements of 300 million characters: the separators fit, the result does not.
         from revision_tree import _cloned, _to_string
