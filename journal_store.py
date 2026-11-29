@@ -963,9 +963,10 @@ class JournalStore:
         (saving.ts:269-270, :452, :397) and puts over it with ``force``
         (``storeWithBaseRevision``, mode force-base,
         EntryManagerImpls.ts:287-290): over a live entry, and over a deleted
-        one whose content it read. Where the read answers nothing, or over a
-        deleted entry whose content it did not read, the put carries no
-        revision: a new tree where no document is, and otherwise what
+        one whose content read (:meth:`_content_reads`). Where the read
+        answers nothing, or over a deleted entry whose content did not read,
+        the put carries no revision: a new tree where no document is, and
+        otherwise what
         PouchDB makes of it (pouchdb-adapter-utils ``updateDoc``). That
         function sets the name of the winner the adapter kept on the
         document and parses it again where the adapter kept that winner
@@ -986,16 +987,9 @@ class JournalStore:
         if served is not None:
             if not (_js_truthy(served.get("_deleted")) or _js_truthy(served.get("deleted"))):
                 return served, False
-            try:
-                self._read_note_content(served)
-            except EncryptedNoteError:
-                # The plugin reads the content as it is stored; it decrypts later.
+            if self._content_reads(served):
                 return served, False
-            except ValueError:
-                # The content did not read: the save names no revision.
-                pass
-            else:
-                return served, False
+            # The content did not read: the save names no revision.
         name, deleted = self._kept(doc_id, tree)
         if _named(tree, name):
             # A put that names no revision is admitted over a deleted document
@@ -1013,6 +1007,54 @@ class JournalStore:
         raise NoteDecodeError(PublicDiagnostic(
             DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
             paths=(DiagnosticPath(path, remote=True),)))
+
+    def _content_reads(self, served: dict) -> bool:
+        """Whether the plugin's read of an entry's content succeeds
+        (``getDBEntryFromMeta``), which a file save reads before it names
+        the base of a deleted entry.
+
+        A legacy note reads as it is stored. Any other entry asks the chunk
+        manager for the chunks it names and takes them as they are stored,
+        decoding nothing (``respondEntryFromMeta``): its ``children`` are
+        spread, which fails where the field is neither an array nor a
+        string; a chunk of its ``eden`` is taken as it is; every other chunk
+        is read by key and is available only where the listing gives a chunk
+        document for it (``DatabaseReadLayer``: a document that is not a
+        chunk document fails the read, a missing one is not available). A
+        failure is a ``ContentReadError``, and the read answers nothing.
+        """
+        kind = served.get("type")
+        if not _js_truthy(kind) or kind == "notes":
+            return True
+        children = served.get("children")
+        if isinstance(children, list):
+            names = children
+        elif isinstance(children, str):
+            # A string is spread into its characters.
+            names = list(children)
+        else:
+            return False
+        eden = served.get("eden")
+        if isinstance(eden, dict):
+            taken = {str(key) for key in eden}
+        elif isinstance(eden, (list, str)):
+            taken = {str(index) for index in range(len(eden))}
+        else:
+            taken = set()
+        for name in names:
+            if not isinstance(name, str):
+                # The listing is asked for a key that is no string.
+                return False
+            if name in taken:
+                continue
+            tree = self._tree(name)
+            if tree is None:
+                return False
+            kept, deleted = self._kept(name, tree)
+            body = None if deleted else self._body(name, kept)
+            if body is None or body.get("type") != "leaf":
+                return False
+        return True
 
     def leaves(self, doc_id: str) -> list[dict]:
         """Leaf revision bodies for ``doc_id``, highest position first.

@@ -190,8 +190,9 @@ def assert_holds(store, observed):
     assert [(leaf["_rev"], bool(leaf.get("_deleted"))) for leaf in store.leaves(doc_id)] == [
         (reported(name), flag(name, deleted)) for name, deleted in observed["leaves"]]
     assert [leaf["_rev"] for leaf in store.conflicts(doc_id)] == [reported(name) for name in observed["conflicts"]]
-    # The plugin's writer and deleter read the base with a raw get, which never reads the
-    # tree: the slot's body, with the identity and the flags it was stored with, or missing.
+    # The plugin's deleter, and its legacy write, read the base with a raw get, which never
+    # reads the tree: the slot's body, with the identity and the flags it was stored with, or
+    # missing.
     try:
         raw = store.raw_get(doc_id)
     except ValueError:
@@ -485,7 +486,8 @@ def test_fixture_receives_through_the_published_database():
         "repeated-hash-chain", "repeated-hash-ancestors", "branch-shared-base",
         "branch-shared-base-two-roots", "branch-shared-base-live", "slot-collision-deep",
         "slot-collision-named-tombstone", "slot-collision-tombstone", "numeric-hash",
-        "missing-body", "padded-tombstone", "colon-tombstone", "missing-tombstone", "high-root",
+        "missing-body", "padded-tombstone", "colon-tombstone", "missing-tombstone",
+        "tombstone-without-children", "tombstone-undecodable-chunk", "tombstone-missing-chunk", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
         "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
         "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
@@ -538,8 +540,17 @@ def test_fixture_receives_through_the_published_database():
     # read, or one over a deleted document where the adapter's path read answered nothing — has
     # PouchDB hash the document; every other names the revision by a uuid. A save over a revision
     # tombstone carries the tombstone's revision, where the base a raw get gives named none.
-    hashed_writes = {"idb": ["absent", "colon-tombstone", "missing-tombstone", "double-limit-tombstone"],
-                     "level": ["absent", "missing-tombstone", "double-limit-tombstone"]}
+    # The content of a deleted entry reads as the plugin reads it: its children are spread, and
+    # its chunks are taken as stored — one held with data that does not decode reads, a missing
+    # one does not.
+    hashed_writes = {"idb": ["absent", "colon-tombstone", "missing-tombstone", "tombstone-without-children",
+                             "tombstone-missing-chunk", "double-limit-tombstone"],
+                     "level": ["absent", "missing-tombstone", "tombstone-without-children",
+                               "tombstone-missing-chunk", "double-limit-tombstone"]}
+    saves = {entry["name"]: entry["idb"]["save"] for entry in FIXTURE["writes"]}
+    assert [saves[name]["base"] for name in ("tombstone-without-children", "tombstone-undecodable-chunk",
+                                             "tombstone-missing-chunk")] == [
+        None, {"id": "n.md", "rev": "2-b"}, None]
     for adapter in ("idb", "level"):
         assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
                 if (value := entry[adapter][op].get("value")) and value["ok"] and value["ids"]["hashed"]] == [
@@ -882,8 +893,8 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
             # A deletion, or a body another document's tombstone left in the winner's slot.
             assert await backend.read_note("n.md") is None
         if name == "slot-collision":
-            # A device builds the new document from the file alone: nothing of
-            # the body the shared slot handed it is kept but the revision.
+            # A device builds the new document from the file alone: of the entry
+            # the path read gave over the shared slot nothing is kept but the revision.
             assert "mark" not in record and record["ctime"] == result["ctime"]
     finally:
         await backend.close()
@@ -1098,9 +1109,9 @@ async def test_a_winner_the_tree_does_not_name_is_read_as_the_plugin_reads_it_an
     # The revision "2-7" does not name the numeric hash 7, so a device's get with
     # revs finds no path for it. The plugin's path read asks for no chain: it gives
     # the body by the kept name, and so do the peer's readers, its listing and its
-    # scans. The plugin's writer does not read the tree either: its raw get returns
-    # the body and its put makes the new revision a root above "7", the old winner
-    # staying beside it as a conflict.
+    # scans. A file saved over it takes the revision the path read gives, and the put
+    # makes the new revision a root above "7", the old winner staying beside it as a
+    # conflict.
     backend, storage = await write_backend(tmp_path)
     try:
         await backend.write_note("keep.md", "body", create=True)

@@ -130,8 +130,9 @@ try {
   // the file filter, which stands here for a document a tool has already selected
   // (isErrorOfMissingDoc is utils_couchdb.ts:15-17). The same context holds the read of an
   // entry's content from its metadata (getDBEntryFromMeta, respondEntryFromMeta), which a file
-  // save reads before it names its base; the chunk manager and the retrieval policy stand for
-  // a save's local-only read of chunks held as documents.
+  // save reads before it names its base; the retrieval policy stands for a save's local-only
+  // read. The chunk manager's read is the published one over the database layer, written out
+  // here below.
   const entries = pinned('managers/EntryManager/EntryManagerImpls.ts');
   const readerContext = vm.createContext({
     isTargetFile: () => true, readFromDatabase: (_, read) => read(),
@@ -153,9 +154,38 @@ try {
   }
   const readerHost = {services: {path: {path2id: async name => name, id2path: (_, meta) => meta.path},
     setting: {currentSettings: () => ({})}}};
-  const managersOver = db => ({localDatabase: db, log: () => {}, chunkManager: {read: async keys => {
-    const rows = (await db.allDocs({keys, include_docs: true})).rows;
-    return rows.map(row => 'doc' in row && row.doc ? row.doc : false);
+  // The chunk manager's read over its database layer, as the published code has it
+  // (LayeredChunkManager.ts read: an eden chunk is taken as it is where it is a chunk
+  // document, and the rest are read; DatabaseReadLayer.ts read: a document the listing
+  // gives that is a chunk document is held, one that is not fails the read, and a missing
+  // one is not available). The cache and the arrival layers see nothing of a save that
+  // reads locally over a database nothing else has read from.
+  for (const [file, lines] of [
+    ['src/managers/LayeredChunkManager.ts', ['if (this.isChunkDoc(chunk)) {', 'const readIds = new Set([...resultMap.keys()]);']],
+    ['src/managers/LayeredChunkManager/DatabaseReadLayer.ts', ['return doc && typeof doc._id === "string" && doc.type === "leaf";',
+      'if ("status" in error && error.status === 404) {', 'if ("error" in error && error.error === "not_found") {',
+      'if ("doc" in row && row.doc && this.isChunkDoc(row.doc)) {']]]) {
+    for (const line of lines) if (!pinned(file.slice(4)).includes(line)) throw Error(`No longer in ${file}: ${line}`);
+  }
+  const managersOver = db => ({localDatabase: db, log: () => {}, chunkManager: {read: async (ids, options, preloaded = {}) => {
+    const held = new Map(ids.map(id => [id, false]));
+    const unread = new Set(ids);
+    for (const [id, chunk] of Object.entries(preloaded)) {
+      if (chunk && typeof chunk === 'object' && typeof chunk._id === 'string' && chunk.type === 'leaf') {
+        held.set(id, chunk);
+        unread.delete(id);
+      }
+    }
+    if (unread.size) {
+      for (const row of (await db.allDocs({keys: [...unread], include_docs: true})).rows) {
+        if ('doc' in row && row.doc && typeof row.doc._id === 'string' && row.doc.type === 'leaf') {
+          held.set(row.doc._id, row.doc);
+        } else if (!(row.status === 404 || row.error === 'not_found')) {
+          throw new readerContext.ContentReadError({documentId: row.key, resources: [], cause: row});
+        }
+      }
+    }
+    return ids.map(id => held.get(id) || false);
   }}});
   const readEntryMetaOf = async (db, id) => {
     try {
@@ -1322,6 +1352,17 @@ try {
     // A revision-deleted winner whose slot is empty and whose revision the tree names.
     'missing-tombstone': [[{_id: 'n.md', _rev: '2-d', type: 'plain', path: 'n.md', children: [],
       _deleted: true, _revisions: {start: ' 2 ', ids: ['d']}}]],
+    // A revision tombstone whose content does or does not read on a device. The plugin's read
+    // of an entry's content spreads its children, a TypeError it wraps as a ContentReadError
+    // where the field is absent, and asks the chunk manager for them as stored, decoding
+    // nothing: a chunk held with data that does not decode reads, a missing one does not.
+    'tombstone-without-children': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md',
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'tombstone-undecodable-chunk': [[{_id: 'h:u', _rev: '1-u', type: 'leaf', data: '!'},
+      {_id: 'n.md', _rev: '2-b', type: 'newnote', path: 'n.md', children: ['h:u'],
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'tombstone-missing-chunk': [[{_id: 'n.md', _rev: '2-b', type: 'plain', path: 'n.md', children: ['h:u'],
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
     // A tree whose root is not a first revision: a device stemmed the chain above it.
     'high-root': [[{_id: 'n.md', _rev: '2-x', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 2, ids: ['x']}}]],

@@ -1851,6 +1851,33 @@ class TestKeptFlag:
         base, revisionless = store.put_base("n.md", "n.md")
         assert (base["_id"], base["_rev"], base["_deleted"], revisionless) == ("n.md", "2-b", True, True)
 
+    @pytest.mark.parametrize("entry, reads", [
+        # A chunk held with data that does not decode reads: nothing is decoded.
+        ({"type": "plain", "children": ["h:held"]}, True),
+        ({"type": "newnote", "children": ["h:held"]}, True),
+        ({"type": "plain", "children": ["h:gone"]}, False),
+        # A document that is no chunk document fails the read; so does one deleted by revision.
+        ({"type": "plain", "children": ["n"]}, False),
+        ({"type": "plain", "children": ["h:dead"]}, False),
+        # A string is spread into its characters; a key that is no string; a field that cannot be spread.
+        ({"type": "plain", "children": "h:"}, False),
+        ({"type": "plain", "children": [7]}, False),
+        ({"type": "plain"}, False),
+        ({"type": "plain", "children": None}, False),
+        # A chunk of the entry's eden is taken as it is.
+        ({"type": "plain", "children": ["h:gone"], "eden": {"h:gone": {"data": "x"}}}, True),
+        # A legacy note reads as it is stored.
+        ({"type": "notes", "data": "legacy"}, True),
+        ({}, True),
+    ])
+    def test_whether_an_entrys_content_reads_as_the_plugin_reads_it(self, store, entry, reads):
+        store.apply_journal(JOURNAL_1, {}, [
+            {"_id": "h:held", "_rev": "1-c", "type": "leaf", "data": "!"},
+            {"_id": "h:dead", "_rev": "2-d", "type": "leaf", "data": "x", "_deleted": True,
+             "_revisions": {"start": 2, "ids": ["d", "c"]}},
+            {"_id": "n", "_rev": "1-n", "type": "plain", "path": "n.md", "children": []}])
+        assert store._content_reads(entry) is reads
+
 
 class TestStateWithoutTheFlag:
     """State written by builds of this change before the flag was kept beside
