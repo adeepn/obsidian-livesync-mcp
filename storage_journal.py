@@ -1452,11 +1452,35 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             self._publish([], [body])
         else:
             body = self._copy_revision(source, new_path, overwrite)
-            retired = self._next_revision(
-                soft_delete_revision(source, int(time.time() * 1000)), source
-            )
-            self._publish([], [body] if preserve_source else [body, retired])
+            records = [body]
+            if not preserve_source:
+                # The source is retired as a device retires it when the file is gone
+                # (renaming.ts:66-95): an ordinary deletion, whose object a raw get
+                # returns (EntryManagerImpls.ts:746). Where that get finds no live
+                # note, the deletion publishes nothing and the source stays, as it
+                # stays on a device; a refusal of that deletion leaves it so too.
+                retired = self._retirement(self._require_store("move/copy"), path)
+                if retired is not None:
+                    records.append(retired)
+            self._publish([], records)
         return self._meta_from_doc(body)
+
+    def _retirement(self, store: JournalStore, path: str) -> dict | None:
+        """The soft deletion of a renamed source over the object a raw get
+        returns, or ``None`` where that is no live note or its deletion is
+        refused."""
+        try:
+            parent = self._raw(store, self._doc_id(path), path)
+        except StorageError:
+            return None
+        if parent is None or not is_note_document(parent):
+            return None
+        retired = self._next_revision(soft_delete_revision(parent, int(time.time() * 1000)), parent)
+        try:
+            self._validate_identity(retired)
+        except StorageError:
+            return None
+        return retired
 
     async def copy_note(
         self, path: str, new_path: str, *, overwrite: bool = False

@@ -1215,6 +1215,33 @@ async def test_a_copy_and_a_rename_name_their_destination_as_a_save_does(tmp_pat
             await backend.close()
 
 
+async def test_a_renamed_source_is_retired_over_the_object_a_raw_get_returns(tmp_path):
+    # A device renames by saving the destination and then deleting the source as any file
+    # that is gone is deleted: over the object a raw get returns. Where that get finds no
+    # live note the deletion publishes nothing and the source stays, as it stays on a device.
+    backend, storage = await write_backend(tmp_path)
+    try:
+        await backend.write_note("keep.md", "text", create=True)
+        backend._store.apply_journal("seed", {}, [
+            {'_id': 'n.md', '_rev': '1-x', 'type': 'plain', 'path': 'n.md', 'children': [],
+             '_revisions': {'start': 1, 'ids': [float('inf')]}},
+            {'_id': 'n.md', '_rev': '1-null', 'type': 'plain', 'path': 'n.md', 'children': [],
+             '_deleted': True, '_revisions': {'start': 1, 'ids': ['null']}}])
+        storage.put_calls.clear()
+        await backend.rename_note("n.md", "moved.md")
+        docs = parse_journal(inflate_journal(storage.put_calls[0][1])).docs
+        assert [doc["_id"] for doc in docs] == ["moved.md"]
+        assert (await backend.read_note("moved.md"))["text"] == ""
+        assert (await backend.read_note("n.md"))["rev"] == "1-Infinity"
+        # An ordinary source is retired, over the same object the raw get returns.
+        await backend.rename_note("keep.md", "kept.md")
+        docs = parse_journal(inflate_journal(storage.put_calls[-1][1])).docs
+        assert sorted(doc["_id"] for doc in docs) == ["keep.md", "kept.md"]
+        assert [doc.get("deleted") for doc in docs if doc["_id"] == "keep.md"] == [True]
+    finally:
+        await backend.close()
+
+
 @pytest.mark.parametrize("state, drawn", [("absent", "uniform"), ("live", "uuid"), ("tombstone", "uuid"),
                                           ("unreadable tombstone", "uniform")])
 async def test_the_id_of_a_revision_is_drawn_as_the_device_draws_it(tmp_path, monkeypatch, state, drawn):
