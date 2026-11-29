@@ -168,6 +168,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Store each body in the by-sequence slot the IndexedDB adapter stores it in,
   `<id>::<rev>`, and read the document and the revision back off that name as
   the adapter's `decodeDoc` does. A revision that holds a colon is cut there,
+  in UTF-16 code units, so that a character beyond the basic plane before the
+  colon loses its low surrogate and keeps its high one in the document's id,
   and two documents whose id and revision spell one slot share it, as on a
   device; readers and writers then see what a device's database hands them.
   A merge that stems a revision away removes its slot with the attachment

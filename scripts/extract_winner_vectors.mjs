@@ -1185,6 +1185,14 @@ try {
     // prototype there is no toString and the conversion fails; with an array for one it is
     // Array.prototype's, a join over the length and the elements the chain gives; an own or
     // inherited member named toString is no function and fails it the same way.
+    // A slot's key is cut at its last colon in UTF-16 code units (decodeDoc): a character
+    // beyond the basic plane before the colon loses its low surrogate there and keeps its
+    // high one in the document's id; a character of the plane, or a lone unit, is whole.
+    ['decoded-astral', [[doc('1-q', ['a\ud83d\ude00:1-y'])]]],
+    ['decoded-two-astral', [[doc('1-q', ['a\ud83d\ude00\ud83d\ude00:1-y'])]]],
+    ['decoded-lone-unit', [[doc('1-q', ['a\ud83d:1-y'])]]],
+    ['decoded-plane-unit', [[doc('1-q', ['a\u00e9:1-y'])]]],
+    ['decoded-astral-after', [[doc('1-q', ['ab:1-y\ud83d\ude00'])]]],
     ['proto-hash-null', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":null}]}}\n']],
     ['proto-hash-array', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":["x"]}]}}\n']],
     ['proto-hash-array-three', ['{"_id":"n","_rev":"1-x","type":"plain","path":"n.md","children":[],"_revisions":{"start":1,"ids":[{"__proto__":["x",null,3]}]}}\n']],

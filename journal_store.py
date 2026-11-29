@@ -48,7 +48,7 @@ recoverable.
 
 from __future__ import annotations
 
-from wire_encoding import escape_json_surrogates
+from wire_encoding import combine_pairs, escape_json_surrogates
 
 from diagnostic_hygiene import PublicDiagnostic, DiagnosticPath, DiagnosticCode
 
@@ -264,9 +264,18 @@ def _seq_key(doc_id: str, rev: str) -> str:
 
 
 def _decoded_name(seq_key: str) -> tuple[str, str]:
-    """The document id and revision a slot's key spells: cut at its last colon."""
-    cut = seq_key.rfind(":")
-    return seq_key[:max(cut - 1, 0)], seq_key[cut + 1:]
+    """The document id and revision a slot's key spells: cut at its last colon,
+    in UTF-16 code units as the adapter cuts it (``decodeDoc``: a substring
+    one unit shorter than the colon), so a character beyond the basic plane
+    before the colon loses its low surrogate there and keeps its high one."""
+    if max(seq_key) <= "\uffff":
+        cut = seq_key.rfind(":")
+        return seq_key[:max(cut - 1, 0)], seq_key[cut + 1:]
+    units = _utf16_units(seq_key)
+    cut = max(index for index, unit in enumerate(units) if unit == ":")
+    # A pair of units that makes a character is one again; a unit left alone stays.
+    return (combine_pairs("".join(units[:max(cut - 1, 0)])),
+            combine_pairs("".join(units[cut + 1:])))
 
 
 def _decoded(body: dict, seq_key: str) -> dict:

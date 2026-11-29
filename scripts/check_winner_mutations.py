@@ -564,6 +564,11 @@ MUTATIONS = {
     # The answer to a write is built from the document as published, not from the caller's copy.
     'answer-built-from-the-callers-copy': ('storage_journal',
         '        result = self._meta_from_doc(published[0])\n', '        result = self._meta_from_doc(body)\n'),
+    # A slot's key is cut in UTF-16 code units: a character beyond the basic plane before
+    # the colon loses its low surrogate only.
+    'decoded-cuts-code-points': ('journal_store',
+        '    units = _utf16_units(seq_key)\n',
+        '    return seq_key[:max(seq_key.rfind(":") - 1, 0)], seq_key[seq_key.rfind(":") + 1:]\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),
