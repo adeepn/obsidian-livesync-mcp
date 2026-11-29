@@ -142,7 +142,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   engine refuses it; a member named like one of `Object.prototype`'s is
   kept as a member, as the database's tables of special keys are plain
   objects; attachments the record reads there are not stored with the
-  body. The conversion walks over a stack of its own. The peer had kept
+  body. The conversion keeps its own frames — a join's length that is an
+  object is converted first in a frame of its own — and the peer had kept
   the member in the stored body,
   so an entry's eden held a chunk the device does not hold, or a null
   member the device never sees, and a file save named a base over it
