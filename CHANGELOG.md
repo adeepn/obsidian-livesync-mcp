@@ -191,6 +191,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   data made a stub of), and a name the state file stores escaped is tracked
   as it is stored. State holding any record a device refuses, or written in a
   layout no release wrote, is moved aside and rebuilt.
+- Build the document a save, a copy or a rename publishes from the file
+  alone, as a device's file save builds it, on both backends: `children`,
+  `_id`, `path`, `ctime`, `mtime`, `size`, `type` and `eden`. The base gives
+  its revision and, the peer having no file to read a creation time from,
+  its `ctime`, and nothing else; a legacy body's `data` is carried by a copy
+  or a rename, which does not split the content again. The peer had carried
+  every member of the base into the new document.
+- Write a number beyond every double as a device writes it: a stored body
+  keeps it as its record arrived, and the record published over it carries
+  `null`, as `JSON.stringify` makes of it. The peer had refused to publish
+  over such a note. The answer to a write is built from the published
+  record.
+- Drop the text verdict the peer caches for the document a replaced slot
+  decodes to, with the verdict of the document written: the two read one
+  slot, and a note that had become text was still answered as non-text.
 
 ### Settings parity
 
