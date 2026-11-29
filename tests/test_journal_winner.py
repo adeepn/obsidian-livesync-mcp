@@ -342,9 +342,10 @@ def test_the_level_adapter_parts_ways_only_where_recorded():
         "number-integer-overflow", "number-integer-overflow-short",
         "number-negative-integer-overflow-short", "number-negative-integer-overflow",
         "number-exponent-overflow", "number-negative-exponent-overflow", "number-nested-overflow",
-        "nonfinite-hash-and-null-tombstone", "messy-45", "messy-50"]
+        "nonfinite-hash-and-null-tombstone", "proto-attachments-absent-stub",
+        "proto-attachments-absent-stub-deleted", "proto-attachments-logical-deletion", "messy-45", "messy-50"]
     # Every other case, refused files included: the unmodified memory adapter holds the same.
-    assert len(FIXTURE["cases"]) == 650
+    assert len(FIXTURE["cases"]) == 653
     # A revision hash beyond every double. Its name is spelled while the batch runs; the tree
     # is stored as JSON, where the number is null, and the winner is named from the stored
     # tree afterwards. A raw get finds the body by the stored name, a read with the chain

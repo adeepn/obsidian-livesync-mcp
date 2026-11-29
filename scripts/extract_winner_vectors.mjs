@@ -1199,6 +1199,11 @@ try {
     ['proto-attachments-deleted', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_deleted":true,"__proto__":{"_attachments":{"a":{"data":"YQ==","content_type":"text/plain"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
     ['proto-attachments-array', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":{"_attachments":[{"data":"YQ==","content_type":"text/plain"}]},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
     ['proto-attachment-array-stub', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":[{"data":"YQ==","content_type":"text/plain","__proto__":{"stub":true}}],"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    // A stub naming an attachment nothing holds, on the prototype's container: it is not
+    // the record's own, so it is not verified, and the batch is written.
+    ['proto-attachments-absent-stub', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"__proto__":{"_attachments":{"a":{"stub":true,"digest":"md5-absent"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-attachments-absent-stub-deleted', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_deleted":true,"__proto__":{"_attachments":{"a":{"stub":true,"digest":"md5-absent"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
+    ['proto-attachments-logical-deletion', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"deleted":true,"__proto__":{"_attachments":{"a":{"stub":true,"digest":"md5-absent"}}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
     // A chunk record with such a member: saved as a new document, its revision the hash of
     // the record as the database read it.
     ['proto-chunk', ['{"_id":"h:k","_rev":"1-k","type":"leaf","data":"x","__proto__":{"data":"y"}}\n'
