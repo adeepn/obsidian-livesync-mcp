@@ -208,6 +208,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Drop the text verdict the peer caches for the document a replaced slot
   decodes to, with the verdict of the document written: the two read one
   slot, and a note that had become text was still answered as non-text.
+- Take a chunk file of an earlier release as available to the content read
+  a file save names its base over: a soft-deleted note whose chunks are
+  held as such files alone is recreated, copied over and renamed over as
+  any note, where the peer had refused it. Give a refusal for the lack of
+  an admissible base — the entry's body is there and its content does not
+  read, or the path read answers nothing for it, and the device answers the
+  save with a conflict — a diagnostic of its own, where it wore
+  `is corrupt: the winning revision has no stored body`.
 
 ### Settings parity
 
