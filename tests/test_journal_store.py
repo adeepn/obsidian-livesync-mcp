@@ -2039,9 +2039,9 @@ class TestArgumentClone:
 class TestConversionOfClonedObjects:
     """An object of a cloned record is converted as JavaScript converts it
     through the prototype it names, over one stack; a join reads the length
-    the chain gives, within the engine's own bounds; the record's own keys
-    are enumerated as ``Object.keys`` does; a member named like a member of
-    ``Object.prototype`` is kept."""
+    and every element through the whole chain, within the engine's own
+    bounds; the record's own keys are enumerated as ``Object.keys`` does; a
+    member named like a member of ``Object.prototype`` is kept."""
 
     @pytest.mark.parametrize("shape, spelled", [
         ({"__proto__": ["x"], "join": None}, "[object Object]"),
@@ -2052,10 +2052,32 @@ class TestConversionOfClonedObjects:
         ({"__proto__": ["x", "y"], "length": None}, ""),
         ({"__proto__": ["x", "y"], "length": {"valueOf": 2}}, ""),
         ({"__proto__": ["x", "y"], "length": {"__proto__": ["1"]}}, "x"),
+        # An object between the joined one and the array on its chain: its index members and
+        # its length are read like the joined object's own, and it shadows the array.
+        ({"__proto__": {"5": "a", "__proto__": ["x"]}, "length": 10}, "x,,,,,a,,,,"),
+        ({"__proto__": {"1": "a", "__proto__": ["x"], "length": 2}}, "x,a"),
+        ({"5": "t", "__proto__": {"5": "a", "__proto__": ["x"]}, "length": 10}, "x,,,,,t,,,,"),
+        ({"__proto__": {"2": "m", "__proto__": {"1": "d", "__proto__": ["x"]}, "length": 3}, "length": 4},
+         "x,d,m,"),
+        ({"__proto__": {"1": {"__proto__": ["y"]}, "__proto__": ["x"], "length": 2}}, "x,y"),
+        ({"__proto__": {"1": ["y", "z"], "__proto__": ["x"], "length": 2}}, "x,y,z"),
+        ({"__proto__": {"valueOf": 1, "__proto__": ["x"]}}, "x"),
+        ({"__proto__": {"join": 0, "__proto__": ["x"]}}, "[object Object]"),
     ])
     def test_a_join_through_the_prototype(self, shape, spelled):
         from revision_tree import _cloned, _to_string
         assert _to_string(_cloned(shape)) == spelled
+
+    @pytest.mark.parametrize("shape", [
+        {"__proto__": None},
+        {"__proto__": {"__proto__": None}},
+        {"__proto__": {"toString": "s", "__proto__": ["x"]}},
+        {"__proto__": ["x"], "toString": 5},
+    ])
+    def test_the_conversions_without_a_callable_to_string_are_refused(self, shape):
+        from revision_tree import _cloned, _to_string
+        with pytest.raises(ValueError, match="type-error"):
+            _to_string(_cloned(shape))
 
     def test_a_long_join_spells_the_positions_the_chain_does_not_give_as_commas(self):
         # A million elements, one of them there: only the positions the chain gives are

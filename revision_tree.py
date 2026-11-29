@@ -295,13 +295,15 @@ def _to_string(value) -> str:
 
 def _join_positions(value, count: int) -> list:
     """The positions below ``count`` an object joined as an array-like has an
-    element at: its own array-index members, and the elements of the array on
-    its chain."""
-    array = value.prototype
-    while isinstance(array, _Object):
-        array = array.prototype
-    positions = {index for key in value if (index := _array_index(key)) is not None and index < count}
-    positions.update(range(min(count, len(array))))
+    element at: the own array-index members of the object and of every object
+    on its chain, and the elements of the array on its chain.
+
+    Called after :func:`_object_join` joined, so the chain ends in an array."""
+    positions, node = set(), value
+    while isinstance(node, _Object):
+        positions.update(index for key in node if (index := _array_index(key)) is not None and index < count)
+        node = node.prototype
+    positions.update(range(min(count, len(node))))
     return sorted(positions)
 
 

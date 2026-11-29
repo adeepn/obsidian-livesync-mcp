@@ -533,6 +533,16 @@ MUTATIONS = {
         '        elif key not in _RESERVED_WORDS:\n'),
     'own-keys-in-insertion-order': ('revision_tree',
         '        return [key for key, member in _ordered_items(value)]\n', '        return list(value)\n'),
+    # The join reads every element through the whole chain: the objects between the joined one
+    # and the array give their index members, the array its elements.
+    'join-reads-no-object-between': ('revision_tree',
+        '    while isinstance(node, _Object):\n        positions.update(index for key in node if (index := _array_index(key)) is not None and index < count)\n        node = node.prototype\n',
+        '    positions.update(index for key in value if (index := _array_index(key)) is not None and index < count)\n    node = value.prototype\n    while isinstance(node, _Object):\n        node = node.prototype\n'),
+    'join-ignores-the-arrays-elements': ('revision_tree',
+        '    positions.update(range(min(count, len(node))))\n', '    pass\n'),
+    'join-ignores-the-objects-indexes': ('revision_tree',
+        '        positions.update(index for key in node if (index := _array_index(key)) is not None and index < count)\n',
+        '        pass\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),

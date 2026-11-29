@@ -1214,13 +1214,26 @@ try {
     ['proto-length-longest-string-plus-one', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x"],"length":536870889}]}}\n']],
     ['proto-length-object', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y"],"length":{"__proto__":["1"]}}]}}\n']],
     ['proto-length-object-tag', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":["x","y"],"length":{"valueOf":2}}]}}\n']],
+    // An object between the joined one and the array on its chain: the join reads every
+    // element through the whole chain, so an index member, a length, or a member named join,
+    // toString or valueOf on such an object is the joined object's own to the same effect.
+    ['proto-chain-index', ['{"_id":"n","_rev":"1-x,,,,,a,,,,","_revisions":{"start":1,"ids":[{"__proto__":{"5":"a","__proto__":["x"]},"length":10}]}}\n']],
+    ['proto-chain-length', ['{"_id":"n","_rev":"1-x,a","_revisions":{"start":1,"ids":[{"__proto__":{"1":"a","__proto__":["x"],"length":2}}]}}\n']],
+    ['proto-chain-shadowed', ['{"_id":"n","_rev":"1-x,,,,,t,,,,","_revisions":{"start":1,"ids":[{"5":"t","__proto__":{"5":"a","__proto__":["x"]},"length":10}]}}\n']],
+    ['proto-chain-three-deep', ['{"_id":"n","_rev":"1-x,d,m,","_revisions":{"start":1,"ids":[{"__proto__":{"2":"m","__proto__":{"1":"d","__proto__":["x"]},"length":3},"length":4}]}}\n']],
+    ['proto-chain-element-object', ['{"_id":"n","_rev":"1-x,y","_revisions":{"start":1,"ids":[{"__proto__":{"1":{"__proto__":["y"]},"__proto__":["x"],"length":2}}]}}\n']],
+    ['proto-chain-element-array', ['{"_id":"n","_rev":"1-x,y,z","_revisions":{"start":1,"ids":[{"__proto__":{"1":["y","z"],"__proto__":["x"],"length":2}}]}}\n']],
+    ['proto-chain-value-of', ['{"_id":"n","_rev":"1-x","_revisions":{"start":1,"ids":[{"__proto__":{"valueOf":1,"__proto__":["x"]}}]}}\n']],
+    ['proto-chain-join', ['{"_id":"n","_rev":"1-[object Object]","_revisions":{"start":1,"ids":[{"__proto__":{"join":0,"__proto__":["x"]}}]}}\n']],
+    ['proto-chain-to-string', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":{"toString":"s","__proto__":["x"]}}]}}\n']],
+    ['proto-chain-null', ['{"_id":"n","_rev":"1-a","_revisions":{"start":1,"ids":[{"__proto__":{"__proto__":null}}]}}\n']],
     // A member named like a member of Object.prototype, kept as a member: the tables parseDoc
     // looks the special keys up in are plain objects, where such a name finds the inherited
     // function, truthy in both.
     ['proto-define-getter', ['{"_id":"n","_rev":"1-a","__defineGetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
     ['proto-define-setter', ['{"_id":"n","_rev":"1-a","__defineSetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
     ['proto-lookup-getter', ['{"_id":"n","_rev":"1-a","__lookupGetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
-    ['proto-lookup-setter", ', ['{"_id":"n","_rev":"1-a","__lookupSetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
+    ['proto-lookup-setter', ['{"_id":"n","_rev":"1-a","__lookupSetter__":7,"_revisions":{"start":1,"ids":["a"]}}\n']],
     ['proto-named-data-members', ['{"_id":"n","_rev":"1-a","constructor":7,"hasOwnProperty":8,"valueOf":9,"toString":10,"isPrototypeOf":11,"propertyIsEnumerable":12,"toLocaleString":13,"_revisions":{"start":1,"ids":["a"]}}\n']],
     // Attachments whose names are array indices are cleaned in Object.keys order.
     ['attachments-numeric-names', ['{"_id":"n","_rev":"2-b","type":"plain","path":"n.md","children":[],"_attachments":{"10":{"data":"YQ==","content_type":"a"},"2":{"data":"Yg==","content_type":"b"},"b":{"data":"Yw==","content_type":"c"}},"_revisions":{"start":2,"ids":["b","a"]}}\n']],
