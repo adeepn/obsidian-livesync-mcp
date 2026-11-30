@@ -85,7 +85,7 @@ async def test_witness_publication_and_fresh_reader(tmp_path, kind, monkeypatch)
             reader = JournalBackend(storage, tmp_path / 'reader')
             await reader.startup_check()
             await reader.refresh()
-            leaves = [reader._store._chunk_path(c).read_text(encoding='utf-8') for c in W['ids']]
+            leaves = [reader._store.winner(c)['data'] for c in W['ids']]
             expected_pieces = [d['data'] for d in FIXTURE['vectors'][0]['decoded']]
             assert leaves == expected_pieces
             expected = ''.join(expected_pieces)
@@ -150,7 +150,8 @@ async def test_metadata_publication_preserves_surrogates(tmp_path):
     try:
         doc = {'_id': 'metadata.md', '_rev': '1-test', 'path': 'metadata.md',
                'type': 'plain', 'children': [], 'value': next(v for v in FIXTURE['vectors'] if v['name'] == 'metadata-start')['docs'][0]['value']}
-        assert backend._publish([], [doc]) == 0
+        replacements, published = backend._publish([], [doc])
+        assert (replacements, published) == (0, [doc])
         assert backend._store.winner('metadata.md')['value'] == doc['value']
     finally:
         await backend.close()

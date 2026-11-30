@@ -5,12 +5,14 @@ from __future__ import annotations
 import base64
 import contextlib
 import inspect
+import json
 import logging
 import urllib.parse
 
 import httpx
 import pytest
 
+from diagnostic_hygiene import DiagnosticCode
 from livesync_format import ForbiddenPathError, chunk_id_for
 from storage_base import (
     ConcurrentModification,
@@ -394,6 +396,71 @@ async def test_read_legacy_notes_type():
     assert content["meta"]["size"] == len("legacy body")
 
 
+async def test_a_type_compared_loosely_is_that_type():
+    # The plugin compares a document's type with `==`, and an array is joined for it: a
+    # body typed ["plain"] is a plain entry and one typed ["notes"] a legacy note. The peer
+    # reads, lists and describes such a note as that type, the type spelled as a device
+    # spells it where it uses it as a string.
+    docs = {"n.md": plain_note("n.md", "n.md", [], type=["plain"]),
+            "old.md": {"_id": "old.md", "path": "old.md", "type": ["notes"], "data": "legacy body"}}
+    async with fake_backend(docs) as (backend, _log):
+        note = await backend.read_note("n.md")
+        metas = {meta["path"]: meta for meta in await backend.list_notes()}
+        legacy = await backend.read_note("old.md")
+    assert (note["text"], note["is_text"], note["meta"]["type"]) == ("", True, "plain")
+    assert (metas["n.md"]["type"], metas["old.md"]["type"]) == ("plain", "notes")
+    assert (legacy["text"], legacy["meta"]["type"]) == ("legacy body", "notes")
+
+
+async def test_an_object_type_is_no_type_the_plugin_knows():
+    # An object compared with a string is "[object Object]": no type the plugin's path read
+    # answers for, so the note is not read, listed or described.
+    docs = {"n.md": plain_note("n.md", "n.md", [], type={"a": 1})}
+    async with fake_backend(docs) as (backend, _log):
+        assert await backend.read_note("n.md") is None
+        assert await backend.read_text_note("n.md") is None
+        assert await backend.list_notes() == []
+        with pytest.raises(NoteNotFound):
+            await backend.get_meta("n.md")
+
+
+async def test_a_type_the_engine_cannot_compare_is_refused():
+    # The path read compares the type before anything else, and over an object used as a
+    # primitive with a member named toString the engine throws: the plugin's read of the
+    # entry fails, and nothing is saved or deleted over it. The peer answers the typed
+    # error, and its listing leaves the document out.
+    docs = {"n.md": plain_note("n.md", "n.md", [], type={"toString": 1})}
+    async with fake_vault(docs) as (backend, _raw, log):
+        code = DiagnosticCode.IS_CORRUPT_ENTRY_TYPE_IS_NOT_A_VALUE_A_DEVICE_CAN_COMPARE
+        for read in (backend.read_note("n.md"), backend.read_text_note("n.md"), backend.get_meta("n.md"),
+                     backend.write_note("n.md", "body", create=True, overwrite=True),
+                     backend.delete_note("n.md"), backend.copy_note("n.md", "copy.md")):
+            with pytest.raises(StorageError) as refused:
+                await read
+            assert refused.value.diagnostic.code is code
+        assert mutation_free(log, len(log))
+        assert await backend.list_notes() == []
+
+
+async def test_a_legacy_note_is_deleted_by_a_revision_tombstone():
+    # The plugin's deleter marks a legacy note revision-deleted, its body as stored, where a
+    # plain or newnote entry is marked `deleted` with the time of the deletion.
+    docs = {"old.md": {"_id": "old.md", "path": "old.md", "type": "notes", "data": "legacy body"},
+            "new.md": plain_note("new.md", "new.md", [])}
+    async with fake_vault(docs) as (backend, raw, log):
+        assert await backend.delete_note("old.md") is True
+        assert await backend.delete_note("new.md") is True
+        # The document the backend put: the double answers a read of a deleted document with
+        # 404, by its revision as without one.
+        tombstone = [json.loads(request.content) for request in log
+                     if request.method == "PUT" and urllib.parse.unquote(request.url.path).endswith("/old.md")]
+        new = await stored_doc(raw, "new.md")
+    assert len(tombstone) == 1
+    assert tombstone[0]["_deleted"] is True and "deleted" not in tombstone[0]
+    assert tombstone[0]["data"] == "legacy body" and tombstone[0]["type"] == "notes"
+    assert new["deleted"] is True and "_deleted" not in new and new["mtime"] != 20
+
+
 async def test_read_note_missing_returns_none():
     async with fake_backend({}) as (backend, _log):
         assert await backend.read_note("ghost.md") is None
@@ -750,6 +817,26 @@ async def test_resurrect_requires_create():
     assert meta["size"] == len("fresh".encode("utf-8"))
 
 
+@pytest.mark.parametrize("flag", [[], {}])
+async def test_deletion_flags_read_with_javascript_truthiness(flag):
+    # The plugin tests `obj.deleted || obj._deleted`: an empty array or
+    # object deletes as truly as true, for readers and writers alike.
+    docs = {
+        "note.md": plain_note("note.md", "note.md", [], deleted=flag),
+        "other.md": plain_note("other.md", "other.md", [], deleted=flag),
+    }
+    async with fake_vault(docs) as (backend, raw, log):
+        with pytest.raises(NoteNotFound):
+            await backend.write_note("note.md", "fresh", overwrite=True)
+        assert await backend.delete_note("other.md") is False
+        ops_end = len(log)
+        await backend.write_note("note.md", "fresh", create=True)
+        stored = await stored_doc(raw, "note.md")
+    assert mutation_free(log, ops_end)
+    assert "deleted" not in stored
+    assert stored["_rev"] == "2-fake2"
+
+
 async def test_delete_soft():
     # B2: deletion is a new revision with deleted:true; type/path/
     # children preserved, chunk untouched, zero DELETE requests.
@@ -833,6 +920,30 @@ async def test_rename_case_only_updates_path():
     assert stored["_rev"] == "2-fake2"  # exactly one new revision
     assert stored["ctime"] == 10  # preserved
     assert "deleted" not in stored
+
+
+async def test_saved_and_moved_documents_carry_no_other_member_of_the_base():
+    # A device's file save builds the document from the file alone
+    # (putDBEntryInternal): the base gives its revision and, the peer having
+    # no file to read a creation time from, its ctime. No other member is
+    # carried by a save, a copy or a rename; a deletion puts the stored
+    # object as it is.
+    extra = {"x": 5, "datatype": "markdown"}
+    docs = {"a.md": plain_note("a.md", "a.md", ["h:c"], **extra), "d.md": plain_note("d.md", "d.md", [], **extra)}
+    async with fake_vault(docs) as (backend, raw, log):
+        await backend.write_note("a.md", "body", create=True, overwrite=True)
+        saved = await stored_doc(raw, "a.md")
+        await backend.copy_note("a.md", "b.md")
+        copied = await stored_doc(raw, "b.md")
+        await backend.rename_note("a.md", "c.md")
+        moved = await stored_doc(raw, "c.md")
+        assert await backend.delete_note("d.md") is True
+        deleted = await stored_doc(raw, "d.md")
+    for doc in (saved, copied, moved):
+        assert set(doc) - {"_rev"} == {"_id", "path", "ctime", "mtime", "size", "type", "children", "eden"}
+        assert doc["ctime"] == 10
+    assert deleted["x"] == 5 and deleted["datatype"] == "markdown"
+    assert deleted.get("deleted") is True
 
 
 async def test_rename_target_exists_refused():

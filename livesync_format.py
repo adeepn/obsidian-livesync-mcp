@@ -31,6 +31,7 @@ from copy import deepcopy
 
 from content_splitter import (ContentSplitter, UnsupportedWriterMode, SplitterRefusal,
                               chunk_id_for_piece, _js_truthy, _minimum_number)
+from revision_tree import RecordRefused, _to_string, loose_equals
 from wire_encoding import combine_pairs, text_encoder_string
 
 # Upstream isPlainText (path.ts): extensions stored as plain text chunks.
@@ -74,6 +75,48 @@ def identity_path2id(path: str, identity: str) -> str:
     )
 
 
+def type_is(value, *names: str) -> bool:
+    """Whether a document's ``type`` compares equal to one of ``names`` as the
+    plugin compares a type (``==``: common/utils.ts:334-338,
+    EntryManagerImpls.ts:437-447). A string as itself; an array or an object
+    with the string the engine makes of it, so ``["plain"]`` and
+    ``[["plain"]]`` are plain and ``["notes"]`` a legacy note; a number, a
+    boolean, ``null`` and a missing member with none of them. Where the
+    engine refuses the conversion the answer is False, and
+    :func:`unreadable_type` says so.
+    """
+    try:
+        return any(loose_equals(value, name) for name in names)
+    except RecordRefused:
+        return False
+
+
+def unreadable_type(doc: Mapping) -> bool:
+    """Whether the engine cannot compare the document's ``type`` with a
+    string. The plugin's path read of such a document fails before anything
+    else (``ContentReadError``, EntryManagerImpls.ts:437-447, 471-476): a
+    device reads nothing over it, and saves or deletes nothing over it.
+    """
+    try:
+        loose_equals(doc.get("type"), "type")
+    except RecordRefused:
+        return True
+    return False
+
+
+def type_text(value) -> str:
+    """A document's type as a device spells it where it uses it as a string:
+    nothing for a falsy type, a string itself, an array or an object by the
+    string the engine makes of it."""
+    if not _js_truthy(value):
+        return ""
+    try:
+        return _to_string(value)
+    except RecordRefused:
+        # Not reached for a document the type gates admit.
+        return ""
+
+
 def validate_document_identity(doc: dict, identity: str) -> None:
     """Refuse metadata from another identity before it can alias a note.
 
@@ -86,7 +129,7 @@ def validate_document_identity(doc: dict, identity: str) -> None:
             validate_vault_path(path)
         except ForbiddenPathError:
             return  # hidden/service paths are handled by the existing read gate
-    metadata = (doc.get("type") in ("plain", "newnote", "notes")
+    metadata = (type_is(doc.get("type"), "plain", "newnote", "notes")
                 and not is_service_document_id(str(doc.get("_id", ""))))
     if metadata and isinstance(path, str) and path:
         if doc.get("_id") != identity_path2id(path, identity):
@@ -684,15 +727,54 @@ def new_metadata_doc(
     }
 
 
-def soft_delete_revision(doc: dict, mtime_ms: int) -> dict:
-    """Return a soft-deleted copy of a metadata document (audit B2).
+def saved_metadata(
+    base: dict | None, *, path: str, children: list[str], size: int,
+    doc_type: str, mtime_ms: int,
+) -> dict:
+    """The document a device's file save writes over ``base``.
 
-    The copy only flips ``deleted`` to True and stamps the new mtime.
-    Body-related fields (``children``, ``type``, ``size``) are preserved
-    untouched and the original document is not modified. LiveSync marks
-    deletions this way instead of writing a bare CouchDB tombstone, so a
-    delete can be undone and conflict diffs stay meaningful.
+    The plugin builds it from the file alone (``putDBEntryInternal``,
+    EntryManagerImpls.ts:275-285): ``children``, ``_id``, ``path``, ``ctime``,
+    ``mtime``, ``size``, ``type`` and ``eden``; the base gives it nothing but
+    its revision, so no other member of the base is carried. The peer has no
+    file to read the creation time from: a note it holds keeps its ``ctime``,
+    a new one takes the save's time.
     """
+    body = new_metadata_doc(path, children, size, doc_type, mtime_ms, mtime_ms)
+    if base is not None and "ctime" in base:
+        body["ctime"] = base["ctime"]
+    return body
+
+
+def moved_metadata(source: dict, *, path: str, mtime_ms: int) -> dict:
+    """The document a device's file save writes for ``source``'s content under
+    ``path``, as a copy or a rename names it: the members the save writes, with
+    the content's ``children``, ``size``, ``type`` and ``eden`` as the peer
+    holds them — it does not split the content again, so a legacy body's
+    ``data`` is carried as well — and the creation time of the source, the
+    peer having no file to read one from."""
+    body = {key: _copy_json(source[key])
+            for key in ("children", "ctime", "size", "type", "eden", "data") if key in source}
+    body.update(_id=path2id(path), path=canonical_path(path), mtime=mtime_ms)
+    return body
+
+
+def soft_delete_revision(doc: dict, mtime_ms: int) -> dict:
+    """Return the deletion of a metadata document as the plugin's deleter
+    marks it (audit B2; deleteDBEntryByPath, EntryManagerImpls.ts:757-775).
+
+    A plain or newnote entry is marked ``deleted`` and stamped with the new
+    mtime. A legacy note — no type, or one that compares equal to ``notes``
+    as the plugin compares a type — is marked revision-deleted instead, its
+    body as stored. Body-related fields (``children``, ``type``, ``size``)
+    are preserved untouched and the original document is not modified.
+    LiveSync marks deletions of its entries this way instead of writing a
+    bare CouchDB tombstone, so a delete can be undone and conflict diffs
+    stay meaningful.
+    """
+    kind = doc.get("type")
+    if not _js_truthy(kind) or type_is(kind, "notes"):
+        return clone_metadata(doc, _deleted=True)
     return clone_metadata(doc, deleted=True, mtime=mtime_ms)
 
 
@@ -708,11 +790,24 @@ def is_service_document_id(doc_id: str) -> bool:
             or doc_id.startswith("_design/") or doc_id.startswith("_local"))
 
 
-def is_note_document(doc: dict) -> bool:
-    """Whether a document is live note metadata, excluding service ids."""
-    return (not doc.get("deleted")
-            and doc.get("type") in ("plain", "newnote", "notes")
+def is_note_metadata(doc: dict) -> bool:
+    """Whether a document is note metadata in any state: plain, newnote or
+    legacy ``notes`` under a non-service id."""
+    return (type_is(doc.get("type"), "plain", "newnote", "notes")
             and not is_service_document_id(str(doc.get("_id", ""))))
+
+
+def is_note_document(doc: dict) -> bool:
+    """Whether a document is a live note.
+
+    Two deletions exist: ``deleted`` is LiveSync's note state, ``_deleted`` is
+    a revision tombstone (PouchDB), which the plugin writes when it resolves a
+    conflict. Neither is a live note. Both are read with JavaScript
+    truthiness, as the plugin reads them (EntryManagerImpls.ts:437), so an
+    empty array or object deletes as truly as ``true``.
+    """
+    return (is_note_metadata(doc)
+            and not _js_truthy(doc.get("deleted")) and not _js_truthy(doc.get("_deleted")))
 
 
 def extract_inline_chunks(doc: dict) -> dict[str, str]:
@@ -745,12 +840,32 @@ def extract_inline_chunks(doc: dict) -> dict[str, str]:
 
 def legacy_body(doc: dict) -> str | None:
     """Return the in-document legacy notes body; refuse malformed bodies."""
-    if doc.get("type") != "notes":
+    if not type_is(doc.get("type"), "notes"):
         return None
     data = doc.get("data")
     if not isinstance(data, str):
         raise ValueError("missing legacy data field")
     return data
+
+
+def _copy_json(value):
+    """A copy of a JSON value of any depth. The walk keeps its own stack: a
+    device holds a record nested as deep as its decoder admits."""
+    if not isinstance(value, (dict, list)):
+        return value
+    copy = {} if isinstance(value, dict) else [None] * len(value)
+    stack = [(value, copy)]
+    while stack:
+        source, target = stack.pop()
+        items = source.items() if isinstance(source, dict) else enumerate(source)
+        for key, item in items:
+            if isinstance(item, (dict, list)):
+                cloned = {} if isinstance(item, dict) else [None] * len(item)
+                target[key] = cloned
+                stack.append((item, cloned))
+            else:
+                target[key] = item
+    return copy
 
 
 def clone_metadata(doc: dict, **overrides) -> dict:
@@ -759,7 +874,7 @@ def clone_metadata(doc: dict, **overrides) -> dict:
     Publication identity, revision and conflict shadows are backend concerns;
     callers explicitly override or remove them for the intended operation.
     """
-    return deepcopy({**doc, **overrides})
+    return _copy_json({**doc, **overrides})
 
 
 @dataclass(frozen=True)

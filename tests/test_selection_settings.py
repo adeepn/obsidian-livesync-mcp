@@ -1,6 +1,7 @@
 """G1: C:tweak.definition.ts:116-149; defaults:140-141; targetFilter.ts:95,205.
 Incoming reflection: C:serviceModules/ServiceFileHandlerBase/events.ts:217-219.
 """
+import itertools
 import json
 import pytest
 import livesync_format as fmt
@@ -83,17 +84,43 @@ async def test_journal_refresh_rechecks_policy(tmp_path):
         await b.close()
 
 
-async def seed_hidden_ignore(b, text):
+_SEEDS = itertools.count()
+
+
+async def seed_hidden_ignore(b, text, name='i:.gitignore', deleted=False):
     import base64
     encoded = base64.b64encode(text.encode()).decode()
     chunk = fmt.chunk_id_for(encoded)
-    doc = dict(_id='i:.gitignore', path='i:.gitignore', type='newnote', ctime=1, mtime=1,
+    doc = dict(_id=name, path=name, type='newnote', ctime=1, mtime=1,
                size=len(text), children=[chunk], eden={chunk: encoded})
     if hasattr(b, '_put_doc'):
+        current = await b._get_doc(doc['_id']) if deleted else None
+        if current is not None:
+            doc = dict(current, deleted=True)
         await b._put_doc(doc['_id'], doc)
     else:
-        doc['_rev'] = '1-ignore'
-        b._store.apply_journal('seed-ignore', {}, [doc])
+        # Each seed is a journal file of its own: a name the store processed is not received again.
+        doc['_rev'] = '2-ignore'
+        b._store.apply_journal(f'seed-ignore-{next(_SEEDS)}', {}, [doc])
+        if deleted:
+            doc.update(_rev='2-ignore2', deleted=True,
+                       _revisions={'start': 2, 'ids': ['ignore2', 'ignore']})
+            b._store.apply_journal(f'seed-ignore-{next(_SEEDS)}', {}, [doc])
+
+
+@pytest.mark.parametrize('kind', ['couchdb', 's3'])
+async def test_a_deleted_preferred_ignore_file_is_absent(tmp_path, kind):
+    # A device has one ignore file. The first document stored under one of its names is
+    # that file: deleted, it is an absent one, and rules stored under the name a release
+    # before the prefix used do not come back into force.
+    async with vault(tmp_path, kind, milestone(useIgnoreFiles=True)) as (b, writes):
+        await b.startup_check()
+        await seed_hidden_ignore(b, 'private/**', name='.gitignore')
+        await seed_hidden_ignore(b, 'ok.md')
+        assert await b._read_selection_file('.gitignore') == 'ok.md'
+        await seed_hidden_ignore(b, 'ok.md', deleted=True)
+        assert await b._read_selection_file('.gitignore') is None
+        await b.write_note('private/yes.md', 'yes', create=True)
 
 
 @pytest.mark.parametrize('kind', ['couchdb', 's3'])

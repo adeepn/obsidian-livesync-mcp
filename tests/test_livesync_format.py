@@ -205,6 +205,19 @@ def test_soft_delete_keeps_body():
     assert original["type"] == "plain"
 
 
+@pytest.mark.parametrize("kind", ["notes", ["notes"], None])
+def test_soft_delete_marks_a_legacy_note_revision_deleted(kind):
+    # The plugin's deleter marks a legacy note — no type, or one that compares equal to
+    # "notes" as the plugin compares a type — revision-deleted, its body as stored; a plain
+    # or newnote entry is marked `deleted` with the time (EntryManagerImpls.ts:757-775).
+    original = {"_id": "old.md", "path": "old.md", "type": kind, "data": "legacy", "_rev": "2-b", "mtime": 5}
+    revision = soft_delete_revision(original, mtime_ms=1730000009000)
+    assert revision is not original and original == {"_id": "old.md", "path": "old.md", "type": kind,
+                                                     "data": "legacy", "_rev": "2-b", "mtime": 5}
+    assert revision["_deleted"] is True and "deleted" not in revision
+    assert (revision["data"], revision["type"], revision["mtime"]) == ("legacy", kind, 5)
+
+
 @pytest.mark.parametrize('path', [
     'note.md/', 'note.md/.', 'note.md\\.',
     'image.png/.', 'note.MD/.', 'note.json/',

@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from publication_notices import complete_publication, ingress_notices, split_notices
 
-from wire_encoding import text_encoder_string, surrogate_count
+from wire_encoding import json_values, text_encoder_string, surrogate_count
 
 from diagnostic_hygiene import (recommendation_fields, writer_diagnostic, diagnostic, settings_exception_diagnostic, PublicDiagnostic, setting_key,
     DiagnosticCode, assessment_fields, setting_value, fingerprint, cause_name)
@@ -53,6 +53,7 @@ import re
 import secrets
 import sqlite3
 import time
+import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,8 +66,9 @@ from journal_codec import (
     parse_journal,
     serialize_journal,
 )
-from journal_store import EncryptedNoteError, JournalStore, parse_rev
-from content_splitter import ContentSplitter, SplitterRefusal, chunk_id_for_piece
+from content_splitter import ContentSplitter, SplitterRefusal, _js_truthy, chunk_id_for_piece
+from journal_store import EncryptedNoteError, JournalStore
+from revision_tree import REVS_LIMIT, forced_revision, valid_rev
 from livesync_format import (
     PATH_IDENTITY_LEGACY,
     ForbiddenPathError,
@@ -76,10 +78,11 @@ from livesync_format import (
     canonical_path,
     resolve_content_splitter, resolve_tweak_startup,
     resolve_writer_policy, writer_policy_summary, resolve_ignore_settings,
-    clone_metadata,
+    clone_metadata, moved_metadata, saved_metadata,
     prepare_file_content,
     is_note_document,
-    new_metadata_doc,
+    type_is,
+    type_text,
     identity_path2id,
     validate_document_identity,
     resolve_path_identity,
@@ -706,7 +709,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             )
             for doc in journal.docs:
                 validate_document_identity(doc, store.path_identity)
-            store.apply_journal(name, journal.chunks, journal.docs)
+            store.apply_journal(name, journal.chunks, journal.docs, records=journal.records)
             return journal.docs[-100:]
         except (StorageUnavailable, ReplayBudgetExceeded):
             raise
@@ -790,7 +793,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         """
         self._validate_read_path(path)
         store = self._require_store("get_meta")
-        doc = store.winner(self._path2id(store, path))
+        doc = self._winner(store, self._path2id(store, path))
         if doc is None or not is_note_document(doc):
             raise NoteNotFound(f"note not found: {path}")
         return self._meta_from_doc(doc)
@@ -824,10 +827,10 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
     async def read_text_note(self, path: str) -> NoteContent | None:
         self._validate_read_path(path)
         store = self._require_store('read_text_note')
-        doc = store.winner(self._path2id(store, path))
+        doc = self._winner(store, self._path2id(store, path))
         if doc is None or not is_note_document(doc):
             return None
-        if doc.get('type') != 'newnote':
+        if not type_is(doc.get('type'), 'newnote'):
             return project_note(await self.read_note(path), self.text_scan_max_bytes)
         text = store.scan_newnote(doc, self.text_scan_max_bytes, strict_budget=True)
         meta = self._meta_from_doc(doc)
@@ -887,7 +890,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         """
         try:
             doc = store.winner(meta["doc_id"])
-            if doc is not None and doc.get('type') == 'newnote':
+            if doc is not None and type_is(doc.get('type'), 'newnote'):
                 return self._meta_from_doc(doc), store.scan_newnote(
                     doc, getattr(self, 'text_scan_max_bytes', DEFAULT_TEXT_SCAN_MAX_BYTES))
             content = store.read_note(meta["doc_id"])
@@ -925,6 +928,35 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         any other identity would silently miss their documents.
         """
         return identity_path2id(path, store.path_identity)
+
+    @staticmethod
+    def _winner(store: JournalStore, doc_id: str) -> dict | None:
+        """The document the plugin's path read returns
+        (:meth:`JournalStore.winner`), its refusal of a document that read
+        fails on as a typed error."""
+        try:
+            return store.winner(doc_id)
+        except ValueError as exc:
+            raise JournalBackend._translate_decode_error(exc) from None
+
+    @staticmethod
+    def _raw(store: JournalStore, doc_id: str, path: str) -> dict | None:
+        """The object a device's deletion is put back with: a raw ``get``, its
+        refusal of a revision core refuses as a typed error."""
+        try:
+            return store.delete_base(doc_id, path)
+        except ValueError as exc:
+            raise JournalBackend._translate_decode_error(exc) from None
+
+    @staticmethod
+    def _put_base(store: JournalStore, doc_id: str, path: str) -> tuple[dict | None, bool]:
+        """The base a device's file save names, and whether its put carries
+        no revision; the store's refusal of a document PouchDB answers with
+        a conflict as a typed error."""
+        try:
+            return store.put_base(doc_id, path)
+        except ValueError as exc:
+            raise JournalBackend._translate_decode_error(exc) from None
 
     @staticmethod
     def _translate_decode_error(exc: ValueError) -> StorageError:
@@ -966,7 +998,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             ctime=_as_ms(doc.get("ctime")),
             mtime=_as_ms(doc.get("mtime")),
             size=size,
-            type=str(doc.get("type") or ""),
+            type=type_text(doc.get("type")),
             rev=rev,
         )
 
@@ -976,8 +1008,12 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         store = self._require_store("write")
         return identity_path2id(path, store.path_identity)
 
-    def _validate_identity(self, doc: dict | None) -> None:
-        if doc is not None:
+    def _validate_identity(self, doc: dict | None, doc_id: str | None = None) -> None:
+        """Refuse a document whose stored metadata names another path than its own.
+        Given ``doc_id``, a body another document left in the winner's slot (a
+        shared by-sequence slot) is not judged: the plugin takes its revision
+        and nothing else."""
+        if doc is not None and (doc_id is None or doc.get("_id") == doc_id):
             try:
                 validate_document_identity(
                     doc, self._require_store("identity").path_identity)
@@ -993,48 +1029,60 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                 "note changed concurrently; re-read and retry"
             )
 
-    @staticmethod
-    def _next_revision(body: dict, parent: dict | None) -> dict:
-        """Extend the destination's lineage, never a copied source's lineage.
+    def _next_revision(self, body: dict, base: dict | None, hashed: bool = False) -> dict:
+        """Give ``body`` a new revision below ``base``, never below a copied source.
 
-        Older imported documents may lack parentage; in that case only the
-        known winner hash can be carried forward. Never invent ancestors.
+        A device's ``put`` with ``force`` takes the base's revision for the
+        new revision's only ancestor and lets the tree merge find it
+        (pouchdb-core ``transformForceOptionToNewEditsOption``) in the tree of
+        the document written, which over a shared slot is not the document
+        the base was read from. The base's generation is its own, and the
+        chain published is the new revision's path in that tree once the
+        adapter's merge has attached it there (``revision_tree.forced_merge``):
+        over a chain that repeats a hash it is longer than a read reports,
+        and where several branches hold the base it is the merge that picks
+        the branch. The chain published is the one a device then reports
+        (the stemmed path from the tree's root, pouchdb-core ``get`` with
+        ``revs: true``). Where the tree does not hold the base, the merge
+        attaches the new revision as a root above the hash the base spells,
+        as it does on a device; the leaves there stay as conflicts. An absent
+        base starts a new tree. The revision is named by the base's
+        generation plus one (``revision_tree.forced_revision``): over a first
+        revision at 0 it is 1, and from 2^53 on, where a double holds no next
+        integer, a sibling of the base's. A revision core refuses is refused,
+        as a device refuses it.
+
+        The id of the revision is a uuid's where the plugin's ``put`` names
+        the revision itself, as a file save does over the base its path read
+        gave (pouchdb-utils ``rev``), and a value drawn uniformly where the
+        put names none and PouchDB hashes the document instead: below a
+        revision-deleted winner the adapter kept (``hashed``), or for a new
+        note. That hash is of a device's own document, which the peer does
+        not hold; a value drawn uniformly ranks the same way among ids.
         """
-        generation, ids = 0, []
-        if parent is not None:
-            try:
-                generation, parent_hash = parse_rev(parent.get("_rev"))
-            except ValueError as exc:
-                raise StorageError("existing note has an invalid revision") from exc
-            chain = parent.get("_revisions")
-            if chain is None:
-                ids = [parent_hash]
-            elif (
-                not isinstance(chain, dict)
-                or type(chain.get("start")) is not int
-                or chain["start"] != generation
-                or not isinstance(chain.get("ids"), list)
-                or not chain["ids"]
-                or len(chain["ids"]) > generation
-                or chain["ids"][0] != parent_hash
-                or not all(isinstance(item, str) and item for item in chain["ids"])
-            ):
-                raise StorageError("existing note has invalid revision ancestry")
-            else:
-                ids = chain["ids"]
+        rev_hash = secrets.token_hex(16) if base is None or hashed else uuid.uuid4().hex
+        written, revisions = f"1-{rev_hash}", {"start": 1, "ids": [rev_hash]}
+        if base is not None:
+            rev = base.get("_rev")
+            if not valid_rev(rev):
+                raise StorageError("existing note has an invalid revision")
+            # core's bulkDocs checks the revision the put named like any document's.
+            _, written = forced_revision(rev, rev_hash)
+            if not valid_rev(written):
+                raise StorageError("existing note has an invalid revision")
+            revisions = self._require_store("write").revision_after_put(body["_id"], rev, rev_hash)
         result = clone_metadata(body)
         result.pop("_conflicts", None)
         result.pop("_deleted_conflicts", None)
-        rev_hash = secrets.token_hex(16)
-        result["_rev"] = f"{generation + 1}-{rev_hash}"
-        result["_revisions"] = {"start": generation + 1, "ids": [rev_hash, *ids]}
+        result["_rev"] = written
+        result["_revisions"] = revisions
         return result
 
     def _validate_chunk_reuse(self, chunk_id: str, content: str) -> None:
         """Refuse collisions rather than overwrite a shared immutable chunk.
 
-        Compact chunks live in files; full-JSON leaf records live in SQLite.
-        Check both representations, including when both are present.
+        A chunk is held as a document in the store; a release before chunk
+        documents left some as files, which are checked as well.
         EntryManager/EntryManagerImpls.ts:133-159 shares content-addressed
         leaves; LayeredChunkManager/DatabaseWriteLayer.ts:24-49 tolerates
         duplicate IDs. Keep existing shared data intact and provide recovery.
@@ -1050,8 +1098,15 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                     DiagnosticCode.EXISTING_SHARED_CONTENT_CHUNK_HOLDS_DIFFERENT_DATA
                 )
             doc = store.winner(chunk_id)
+            # A chunk whose tree is there and whose body is not is missing for every
+            # reader here, and the receive path keeps the tree and so never replaces
+            # it: a note referring to it could be published but not read.
+            if doc is None and store._tree(chunk_id) is not None:
+                raise StorageError(DiagnosticCode.IS_CORRUPT_A_CONTENT_CHUNK_IS_MISSING)
+            # A deleted chunk is missing on every device; never reference it again.
             if doc is not None and (
-                doc.get("e_") or doc.get("deleted")
+                doc.get("e_") or _js_truthy(doc.get("deleted"))
+                or _js_truthy(doc.get("_deleted"))
                 or doc.get("type") != "leaf" or doc.get("data") != text_encoder_string(content)
             ):
                 raise StorageError(
@@ -1065,7 +1120,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
     def _publish(
         self, chunks: list[tuple[str, str]], docs: list[dict], *,
         attachment_data: bytes | None = None,
-    ) -> int:
+    ) -> tuple[int, list[dict]]:
         """Confirm the exact journal before any local mutation.
 
         No await separates the precondition, put, verification and apply:
@@ -1073,11 +1128,16 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         event loop. Success confirms publication, not eventual winner status.
         A failed verification leaves local state untouched. The remote object
         is never deleted; a later refresh may replay a published orphan.
-        Return the number of surrogate units replaced in emitted compact frames.
+        Return the number of surrogate units replaced in emitted compact frames
+        and the documents as published: an answer about a document is built
+        from what the journal holds, never from the caller's copy.
         """
         store = self._require_store("publish")
         published = False
         try:
+            # A device writes a document with JSON.stringify, where a number that is not
+            # finite is null; a stored body keeps what its record arrived with.
+            docs = [json_values(doc) for doc in docs]
             payload = serialize_journal(chunks, docs)
             if len(payload) > self.max_inflated_bytes:
                 raise ReplayBudgetExceeded("max_inflated_bytes", len(payload), self.max_inflated_bytes)
@@ -1092,7 +1152,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                 raise StorageError("journal publication preflight failed: invalid journal") from exc
             for doc in journal.docs:
                 validate_document_identity(doc, store.path_identity)
-            store.validate_journal(journal.chunks, journal.docs)
+            store.validate_journal(journal.chunks, journal.docs, records=journal.records)
             # journalRecords.ts:70-76: compact leaves are TextEncoder-lossy;
             # metadata JSON is lossless. Validate the exact projected frame.
             expected_chunks = {chunk_id: text_encoder_string(data)
@@ -1177,12 +1237,12 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             for doc in journal.docs:
                 validate_document_identity(doc, store.path_identity)
             store.confirm_outbound(name)
-            store.apply_journal(name, journal.chunks, journal.docs)
+            store.apply_journal(name, journal.chunks, journal.docs, records=journal.records)
             def finish_send_tracking():
                 store.last_sent_key = name
                 store.compact_outbound(name)
             store.finish_bookkeeping(finish_send_tracking)
-            return replacements
+            return replacements, docs
         except (StorageError, ValueError, OSError, sqlite3.Error) as exc:
             if published:
                 raise OutcomeUnknown(getattr(exc, "diagnostic", None)) from exc
@@ -1252,10 +1312,16 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         """Publish encoded chunk data through the shared write transaction."""
         store = self._require_store("write_note")
         doc_id = self._doc_id(path)
-        parent = store.winner(doc_id)
-        self._validate_identity(parent)
+        base, revisionless = self._put_base(store, doc_id, path)
+        parent = base
+        self._validate_identity(parent, doc_id)
         self._check_expected_rev(parent, expected_rev)
-        live = parent is not None and not parent.get("deleted")
+        # A new revision always descends from the base a device's file save
+        # names, whatever its state or type: that is what a device does when
+        # a file is saved over an existing entry (saving.ts:269-270, :452,
+        # :397; storeWithBaseRevision). A new tree starts only where no
+        # document is.
+        live = parent is not None and is_note_document(parent)
         if live and create and not overwrite:
             raise NoteExists(f"note already exists: {path}")
         if not live and not create:
@@ -1283,22 +1349,18 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         for chunk_id, piece in chunks:
             self._validate_chunk_reuse(chunk_id, piece)
         stamp = int(time.time() * 1000) if mtime is None else mtime
-        if parent is None:
-            body = new_metadata_doc(
-                path, children, size,
-                doc_type, stamp, stamp,
-            )
-        else:
-            body = clone_metadata(parent)
-            body.pop("deleted", None)
-            body.update(
-                children=children, eden={}, mtime=stamp,
-                size=size, type=doc_type,
-            )
+        # A device builds the new document from the file alone; the base gives
+        # it nothing but its revision. The note's own stored body is kept for
+        # its creation time, as nothing else says when the note was made.
+        body = saved_metadata(
+            None if base is None or base["_id"] != doc_id else base,
+            path=path, children=children, size=size, doc_type=doc_type, mtime_ms=stamp,
+        )
         body.update(_id=doc_id, path=canonical_path(path))
-        body = self._next_revision(body, parent)
-        replacements = self._publish(chunks, [body], attachment_data=attachment_data)
-        result = self._meta_from_doc(body)
+        # The revision the save names is carried into the plugin's put.
+        body = self._next_revision(body, base, hashed=revisionless)
+        replacements, published = self._publish(chunks, [body], attachment_data=attachment_data)
+        result = self._meta_from_doc(published[0])
         if replacements:
             result["transport_replacements"] = replacements
         notices = split_notices(content, self._splitter.version)
@@ -1309,38 +1371,42 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
     async def delete_note(
         self, path: str, expected_rev: str | None = None
     ) -> bool:
-        """Append a soft deletion, preserving all body references."""
+        """Append the plugin's deletion, preserving the body: ``deleted`` on a
+        plain or newnote entry, ``_deleted`` on a legacy note."""
         self.check_writer_support()
         validate_vault_path(path)
         await self.check_selection(path)
         store = self._require_store("delete_note")
-        parent = store.winner(self._doc_id(path))
+        parent = self._raw(store, self._doc_id(path), path)
         self._check_expected_rev(parent, expected_rev)
-        if parent is None or parent.get("deleted"):
+        if parent is None or not is_note_document(parent):
             return False
         body = self._next_revision(
             soft_delete_revision(parent, int(time.time() * 1000)), parent
         )
+        # The plugin puts the fetched object as it is. Where the winner's slot
+        # holds another document's body, that object goes into the other
+        # document carrying this note's path, a record its own rebuild check
+        # rejects (pathIdentity.ts:51-55); the peer refuses it instead.
+        self._validate_identity(body)
         self._publish([], [body])
         return True
 
     def _source_doc(self, path: str) -> dict:
-        doc = self._require_store("move/copy").winner(self._doc_id(path))
+        doc = self._winner(self._require_store("move/copy"), self._doc_id(path))
         if doc is None or not is_note_document(doc):
             raise NoteNotFound(f"note not found: {path}")
         return doc
 
     def _copy_revision(self, source: dict, new_path: str, overwrite: bool) -> dict:
         doc_id = self._doc_id(new_path)
-        target = self._require_store("move/copy").winner(doc_id)
-        self._validate_identity(target)
-        if target is not None and not target.get("deleted") and not overwrite:
+        target, revisionless = self._put_base(self._require_store("move/copy"), doc_id, new_path)
+        self._validate_identity(target, doc_id)
+        if target is not None and is_note_document(target) and not overwrite:
             raise NoteExists(f"note already exists: {new_path}")
-        body = clone_metadata(
-            source, _id=doc_id, path=canonical_path(new_path),
-            mtime=int(time.time() * 1000),
-        )
-        return self._next_revision(body, target)
+        body = moved_metadata(source, path=new_path, mtime_ms=int(time.time() * 1000))
+        body["_id"] = doc_id
+        return self._next_revision(body, target, hashed=revisionless)
 
     async def rename_note(
         self, path: str, new_path: str, *, overwrite: bool = False
@@ -1376,20 +1442,43 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                                 self.sync_max_size_mb) from None
 
         if self._doc_id(path) == self._doc_id(new_path):
-            body = self._next_revision(
-                clone_metadata(
-                    source, path=new_path, mtime=int(time.time() * 1000),
-                ),
-                source,
-            )
-            self._publish([], [body])
+            body = moved_metadata(source, path=new_path, mtime_ms=int(time.time() * 1000))
+            body["_id"] = self._doc_id(path)
+            body = self._next_revision(body, source)
+            _, published = self._publish([], [body])
         else:
             body = self._copy_revision(source, new_path, overwrite)
-            retired = self._next_revision(
-                soft_delete_revision(source, int(time.time() * 1000)), source
-            )
-            self._publish([], [body] if preserve_source else [body, retired])
-        return self._meta_from_doc(body)
+            records = [body]
+            if not preserve_source:
+                # The source is retired as a device retires it when the file is gone
+                # (renaming.ts:66-95): an ordinary deletion, whose object a raw get
+                # returns (EntryManagerImpls.ts:746). Where that get finds no live
+                # note, the deletion publishes nothing and the source stays, as it
+                # stays on a device; a refusal of that deletion leaves it so too.
+                retired = self._retirement(self._require_store("move/copy"), path)
+                if retired is not None:
+                    records.append(retired)
+            _, published = self._publish([], records)
+        return self._meta_from_doc(published[0])
+
+    def _retirement(self, store: JournalStore, path: str) -> dict | None:
+        """The soft deletion of a renamed source over the object a raw get
+        returns, or ``None`` where that is no live note, its revision is one
+        core refuses, or the body names another path than its document's
+        (the peer's own boundary). The revision the deletion would name is
+        not caught here."""
+        try:
+            parent = self._raw(store, self._doc_id(path), path)
+        except StorageError:
+            return None
+        if parent is None or not is_note_document(parent):
+            return None
+        retired = self._next_revision(soft_delete_revision(parent, int(time.time() * 1000)), parent)
+        try:
+            self._validate_identity(retired)
+        except StorageError:
+            return None
+        return retired
 
     async def copy_note(
         self, path: str, new_path: str, *, overwrite: bool = False
@@ -1405,8 +1494,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         # Rename has a separate admission rule; deletes have no size gate.
         check_file_size(new_path, source.get('size', 0), self.sync_max_size_mb)
         body = self._copy_revision(source, new_path, overwrite)
-        self._publish([], [body])
-        return self._meta_from_doc(body)
+        _, published = self._publish([], [body])
+        return self._meta_from_doc(published[0])
 
     async def _read_selection_file(self, path):
         from livesync_format import selection_lookup_path
@@ -1418,9 +1507,17 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         content = None
         for candidate in candidates:
             doc_id = self._path2id(store, candidate)
-            if store.winner(doc_id) is not None:
+            # The first document that is stored under one of the names is the ignore
+            # file, as a device has one file and as the CouchDB backend reads one.
+            # One that is deleted or cannot be read is an absent ignore file: rules
+            # stored under the other name, by a release before the prefix, stay out.
+            if store._tree(doc_id) is None:
+                continue
+            try:
                 content = store.read_ignore_file(doc_id)
-                break
+            except ValueError:
+                content = None
+            break
         if content is None:
             return None
         _, text, data, is_text = content

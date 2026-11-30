@@ -69,18 +69,18 @@ import base64
 
 import httpx
 
-from content_splitter import ContentSplitter, SplitterRefusal, chunk_id_for_piece
+from content_splitter import ContentSplitter, SplitterRefusal, _js_truthy, chunk_id_for_piece
 from livesync_format import (
     ForbiddenPathError, EncryptedInlineChunk,
-    clone_metadata, extract_inline_chunks, legacy_body,
+    extract_inline_chunks, legacy_body, moved_metadata, saved_metadata,
     is_note_document, is_service_document_id,
+    type_is, type_text, unreadable_type,
     assemble_binary,
     assemble_text,
     canonical_path,
     resolve_content_splitter, resolve_tweak_startup,
     resolve_writer_policy, writer_policy_summary, resolve_enable_compression,
     prepare_file_content,
-    new_metadata_doc,
     identity_path2id,
     validate_document_identity,
     resolve_path_identity,
@@ -926,9 +926,22 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
     async def get_meta(self, path: str) -> NoteMeta:
         self._validate_read_path(path)
         doc = await self._get_doc(self._path2id(path))
+        self._refuse_unreadable_type(doc, path)
         if doc is None or not is_note_document(doc):
             raise NoteNotFound(PublicDiagnostic(DiagnosticCode.NOT_FOUND, paths=(DiagnosticPath(path, remote=False),)))
         return self._meta_from_doc(doc)
+
+    @staticmethod
+    def _refuse_unreadable_type(doc: dict | None, path: str) -> None:
+        """The plugin's path read of a document whose ``type`` the engine
+        cannot compare with a string fails before anything else
+        (``ContentReadError``, EntryManagerImpls.ts:437-447, 471-476): a
+        device reads nothing over it, and saves or deletes nothing over it.
+        """
+        if doc is not None and unreadable_type(doc):
+            raise StorageError(PublicDiagnostic(
+                DiagnosticCode.IS_CORRUPT_ENTRY_TYPE_IS_NOT_A_VALUE_A_DEVICE_CAN_COMPARE,
+                paths=(DiagnosticPath(path, remote=True),)))
 
     async def read_note(self, path: str) -> NoteContent | None:
         try:
@@ -937,6 +950,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             logger.info('read refused for vault path <omitted>: <omitted>; cause: %s', cause_name(type(exc)))
             return None
         doc = await self._get_doc(self._path2id(path))
+        self._refuse_unreadable_type(doc, path)
         if doc is None or not is_note_document(doc):
             return None
         return await self._content_from_doc(doc)
@@ -944,9 +958,10 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
     async def read_text_note(self, path: str) -> NoteContent | None:
         self._validate_read_path(path)
         doc = await self._get_doc(self._path2id(path))
+        self._refuse_unreadable_type(doc, path)
         if doc is None or not is_note_document(doc):
             return None
-        if doc.get('type') != 'newnote':
+        if not type_is(doc.get('type'), 'newnote'):
             return project_note(await self._content_from_doc(doc), self.text_scan_max_bytes)
         text = await self._scan_newnote(doc, strict_budget=True)
         meta = self._meta_from_doc(doc)
@@ -982,7 +997,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
                     and is_note_document(row["doc"])}
             missing = set()
             for doc in docs.values():
-                if doc.get("type") == "newnote":
+                if type_is(doc.get("type"), "newnote"):
                     continue  # Classify lazily; never prefetch a whole binary.
                 children = doc.get("children")
                 if not isinstance(children, list) or not all(isinstance(c, str) for c in children):
@@ -1015,7 +1030,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
                     doc = docs.get(indexed["_id"])
                     if doc is not None:
                         self._validate_read_path(self._meta_from_doc(doc)["path"])
-                    if doc is not None and doc.get("type") == "newnote":
+                    if doc is not None and type_is(doc.get("type"), "newnote"):
                         yield self._meta_from_doc(doc), await self._scan_newnote(doc)
                         continue
                     content = (await self._content_from_doc(doc, chunks)
@@ -1084,7 +1099,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             ctime=_as_ms(doc.get("ctime")),
             mtime=_as_ms(doc.get("mtime")),
             size=size,
-            type=str(doc.get("type") or ""),
+            type=type_text(doc.get("type")),
             rev=rev,
         )
 
@@ -1103,7 +1118,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
                 rev=meta["rev"],
             )
 
-        if doc_type not in ("plain", "newnote"):
+        if not type_is(doc_type, "plain", "newnote"):
             return None
 
         children = doc.get("children")
@@ -1114,7 +1129,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
         ):
             raise StorageError(PublicDiagnostic(DiagnosticCode.IS_CORRUPT_INVALID_CHILDREN_FIELD, paths=(DiagnosticPath(path, remote=True),)))
         if not children:
-            if doc_type == "plain":
+            if type_is(doc_type, "plain"):
                 return NoteContent(
                     meta=meta, text="", data=None, is_text=True,
                     rev=meta["rev"],
@@ -1125,7 +1140,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             )
 
         datas = await self._fetch_chunk_datas(children, path, doc.get("eden"), chunks)
-        if doc_type == "plain":
+        if type_is(doc_type, "plain"):
             text = assemble_text(datas)
             return NoteContent(
                 meta=meta, text=text, data=None, is_text=True,
@@ -1173,7 +1188,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             chunk = docs_by_id.get(child_id)
             if (
                 chunk is None
-                or chunk.get("deleted")
+                or _js_truthy(chunk.get("deleted")) or _js_truthy(chunk.get("_deleted"))
                 or not isinstance(chunk.get("data"), str)
             ):
                 logger.warning('note <omitted>: chunk <omitted> is missing or corrupt')
@@ -1272,7 +1287,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
         if existing is not None:
             if (
                 not existing.get("e_")
-                and not existing.get("deleted")
+                and not _js_truthy(existing.get("deleted")) and not _js_truthy(existing.get("_deleted"))
                 and existing.get("type") == "leaf"
                 and existing.get("data") == expected_data
             ):
@@ -1293,7 +1308,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             if not (
                 winner is not None
                 and not winner.get("e_")
-                and not winner.get("deleted")
+                and not _js_truthy(winner.get("deleted")) and not _js_truthy(winner.get("_deleted"))
                 and winner.get("type") == "leaf"
                 and winner.get("data") == expected_data
             ):
@@ -1303,6 +1318,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
     async def _get_note_doc(self, path: str) -> dict:
         """Live metadata document for ``path`` (conflicts refused)."""
         doc = await self._get_doc(self._path2id(path), conflicts=True)
+        self._refuse_unreadable_type(doc, path)
         if doc is None or not is_note_document(doc):
             raise NoteNotFound(PublicDiagnostic(DiagnosticCode.NOT_FOUND, paths=(DiagnosticPath(path, remote=False),)))
         self._refuse_unresolved_conflicts(doc, path)
@@ -1317,26 +1333,24 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
         ``_rev`` is still needed to replace the revision.
         """
         target = await self._get_doc(self._path2id(new_path), conflicts=True)
+        self._refuse_unreadable_type(target, new_path)
         if target is not None:
             self._refuse_unresolved_conflicts(target, new_path)
-            if not target.get("deleted") and not overwrite:
+            if not (_js_truthy(target.get("deleted")) or _js_truthy(target.get("_deleted"))) and not overwrite:
                 raise NoteExists(PublicDiagnostic(DiagnosticCode.ALREADY_EXISTS, paths=(DiagnosticPath(new_path, remote=False),)))
         return target
 
     def _moved_body(self, doc: dict, new_path: str, mtime_ms: int) -> dict:
         """Metadata document publishing ``doc`` under ``new_path``.
 
-        The ``children`` ids are copied verbatim — content never
-        round-trips through decode/encode, so binary notes move
-        chunk-wise (audit B4) — and ``ctime``/``size``/``type`` keep
-        describing the same body.
+        The document is the one a device's file save writes, as a copy
+        names it: the ``children`` ids are copied verbatim — content never
+        round-trips through decode/encode, so binary notes move chunk-wise
+        (audit B4) — and ``ctime``/``size``/``type``/``eden`` keep
+        describing the same body; nothing else of the source is carried.
         """
-        body = clone_metadata(
-            doc, _id=self._path2id(new_path), path=canonical_path(new_path),
-            mtime=mtime_ms,
-        )
-        body.pop("_rev", None)
-        body.pop("_conflicts", None)
+        body = moved_metadata(doc, path=new_path, mtime_ms=mtime_ms)
+        body["_id"] = self._path2id(new_path)
         return body
 
     async def _soft_delete(self, doc: dict, path: str, mtime_ms: int) -> None:
@@ -1415,10 +1429,12 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
         self._preflight_documents([path, pieces])
         doc_id = self._path2id(path)
         doc = await self._get_doc(doc_id, conflicts=True)
+        self._refuse_unreadable_type(doc, path)
         if doc is not None:
             self._refuse_unresolved_conflicts(doc, path)
         self._check_expected_rev(doc, path, expected_rev)
-        live = doc is not None and not doc.get("deleted")
+        # Both deletion flags with JavaScript truthiness, as the shared read predicate reads them.
+        live = doc is not None and is_note_document(doc)
         if live and create and not overwrite:
             raise NoteExists(PublicDiagnostic(DiagnosticCode.ALREADY_EXISTS, paths=(DiagnosticPath(path, remote=False),)))
         if not live and not create:
@@ -1449,22 +1465,13 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             unique[chunk_id] = piece
         children = [self._splitter.chunk_id_for_piece(piece) for piece in pieces]
         new_mtime = _now_ms() if mtime is None else mtime
-        if doc is None:
-            body = new_metadata_doc(
-                path, children, size, doc_type, new_mtime, new_mtime
-            )
-        else:
-            # New revision of the old body: children/mtime/size/type
-            # replaced with the encoded body format,
-            # soft-delete flag and conflict shadows dropped.
-            body = clone_metadata(doc)
-            body.pop("_conflicts", None)
-            body.pop("deleted", None)
-            body["eden"] = {}
-            body["children"] = children
-            body["mtime"] = new_mtime
-            body["size"] = size
-            body["type"] = doc_type
+        # The document is built from the file alone, as a device builds it: an
+        # old body gives its creation time and nothing else.
+        body = saved_metadata(
+            doc, path=path, children=children, size=size, doc_type=doc_type, mtime_ms=new_mtime,
+        )
+        if doc is not None:
+            body["_rev"] = doc["_rev"]
         body["_id"] = doc_id
         body["path"] = canonical_path(path)
         self._preflight_documents(body)
@@ -1480,21 +1487,29 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
     async def delete_note(
         self, path: str, expected_rev: str | None = None
     ) -> bool:
-        """Soft-delete the note; ``True`` iff a live note was deleted.
+        """Delete the note as the plugin's deleter does; ``True`` iff a live
+        note was deleted.
 
-        Deletion is a new document revision with ``deleted: true``
-        (``children``/``type``/``path`` preserved — audit B2), never a
-        bare HTTP DELETE: a CouchDB tombstone would drop the body
-        LiveSync needs to undo the deletion, and chunk deletion is
-        reserved for LiveSync's own GC (audit B1). ``expected_rev``
-        guards the read-through race exactly as in ``write_note``.
+        A plain or newnote entry is deleted by a new document revision
+        with ``deleted: true`` (``children``/``type``/``path`` preserved
+        — audit B2), never a bare HTTP DELETE: a CouchDB tombstone would
+        drop the body LiveSync needs to undo the deletion, and chunk
+        deletion is reserved for LiveSync's own GC (audit B1). A legacy
+        note is deleted by a revision with ``_deleted: true``, its body as
+        stored, as the plugin's deleter marks it (EntryManagerImpls.ts:757-761):
+        the document is then deleted for a reader that names no revision, as
+        it is on a device. The peer removes no earlier revision itself; how
+        long the server keeps a deleted document's revisions is the
+        server's. ``expected_rev`` guards the read-through race exactly as
+        in ``write_note``.
         """
         self.check_writer_support()
         validate_vault_path(path)
         await self.check_selection(path)
         doc = await self._get_doc(self._path2id(path), conflicts=True)
+        self._refuse_unreadable_type(doc, path)
         self._check_expected_rev(doc, path, expected_rev)
-        if doc is None or doc.get("deleted"):
+        if doc is None or not is_note_document(doc):
             return False
         self._refuse_unresolved_conflicts(doc, path)
         await self._soft_delete(doc, path, _now_ms())
@@ -1534,11 +1549,11 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
                                 self.sync_max_size_mb) from None
 
         if self._path2id(new_path) == self._path2id(path):
-            # One document, two spellings: one revision, path updated.
-            body = clone_metadata(doc)
-            body.pop("_conflicts", None)
-            body["path"] = new_path
-            body["mtime"] = _now_ms()
+            # One document, two spellings: one revision, path updated, the
+            # document the file save of the moved file writes.
+            body = moved_metadata(doc, path=new_path, mtime_ms=_now_ms())
+            body["_id"] = self._path2id(path)
+            body["_rev"] = doc["_rev"]
             body["_rev"] = await self._put_doc(self._path2id(path), body)
             return self._meta_from_doc(body)
 
@@ -1597,7 +1612,7 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
             doc = await self._get_doc(self._path2id(candidate))
             if doc is not None:
                 break
-        if doc is None or doc.get('deleted') or doc.get('_deleted') or doc.get('e_'):
+        if doc is None or _js_truthy(doc.get('deleted')) or _js_truthy(doc.get('_deleted')) or doc.get('e_'):
             return None
         content = await self._content_from_doc(doc)
         if content is None:
