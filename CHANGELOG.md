@@ -159,6 +159,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a revision. A body the plugin's deleter declines is declined without a put,
   whatever its revision spells: only a live note's revision is refused as
   PouchDB refuses the put.
+- Read the state of an earlier release as the journal's decoder reads a
+  record when it is rebuilt: an integer literal is a double, where the
+  release before kept it exact, so a revision hash beyond every double is
+  null in the rebuilt tree as it is in a fresh replay and a later chain
+  extends that leaf instead of rooting beside it. The row is kept as that
+  release wrote it.
 - Delete a legacy note by a revision tombstone, as the plugin's deleter
   does: `_deleted` with the body as stored, where a plain or newnote entry
   is marked `deleted` with the time. The peer had marked a legacy note

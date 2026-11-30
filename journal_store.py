@@ -63,6 +63,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from content_splitter import _js_truthy
+from journal_codec import _json_integer
 from revision_tree import (
     RecordRefused,
     collect_conflicts,
@@ -513,13 +514,17 @@ class JournalStore:
 
         Earlier releases stored every record under its ``_rev`` in arrival
         order. Each one is replayed again, on its own, through the same
-        planning a journal file gets; a record that is written is stored under
-        the revision the device keeps. Everything else keeps its body as
-        history. No body the old state held is dropped: a row whose body no
+        planning a journal file gets, read as the journal's decoder reads a
+        record: an integer literal is a double, rounded as a device rounds it,
+        where the release before, parsing with Python, kept it exact, so the
+        tree built is the tree a fresh replay builds; a record that is
+        written is stored under the revision the device keeps. Everything
+        else keeps its body as history. No body the old state held is dropped: a row whose body no
         stored revision holds any more, because a later row's replay took its
         place or stemmed its revision out of the tree, is kept as it was in
         ``legacy_bodies``; so is a row whose replay stored something else
-        than the record, attachment data made a stub of. The result is exact
+        than the record, attachment data made a stub of, or whose integers
+        the decoding rounded. The result is exact
         for well-formed histories; an arrival order that only stemming
         distinguishes is rebuilt by a full replay after a wipe. A layout no
         release wrote raises :class:`UnsupportedStateLayout`.
@@ -594,7 +599,15 @@ class JournalStore:
 
             for index, (rowid, doc_id, gen, rev_hash) in enumerate(identifiers):
                 doc_json = legacy_body(rowid)
-                doc = json.loads(doc_json)
+                # As the journal's decoder reads a record: an integer literal is a double,
+                # rounded as a device rounds it and Infinity beyond every one of them. The
+                # release before kept the literal exact, and a tree built from it would
+                # name a leaf by a number no device's tree holds: a hash beyond every
+                # double is null in a device's tree, and a chain naming it null would
+                # root beside it instead of under it. The row itself is kept as that
+                # release wrote it: under its own name where the replay stored none, and
+                # aside where the replay stored the record under that name.
+                doc = json.loads(doc_json, parse_int=_json_integer)
                 # A stub may name an attachment a row replayed just before stored.
                 plan = plan_file([doc], self._tree, has_attachment=self._has_attachment)
                 if plan.failed:
@@ -615,7 +628,7 @@ class JournalStore:
                             (original, _db_key(doc_id), _db_key(name), doc_json),
                         )
                         keep(original, index)
-                elif _replay_changed(doc, stored):
+                elif _replay_changed(doc, stored) or json.loads(doc_json) != doc:
                     archive(index)
                 if not held.get(index) and index not in archived:
                     archive(index)

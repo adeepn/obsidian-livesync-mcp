@@ -443,6 +443,52 @@ class TestLegacyState:
         conn.commit()
         conn.close()
 
+    def test_an_integer_is_read_as_the_journal_reads_it(self, tmp_path):
+        # The release before parsed a journal with Python and kept an integer literal exact.
+        # A device, and the journal's decoder, hold a double: a hash beyond every double is
+        # null in a device's tree, and a chain naming it null extends that leaf. The tree the
+        # migration builds is the tree a fresh replay builds. Each row is kept as that
+        # release wrote it: under its own name where the replay stored none there, and aside
+        # where the replay stored the record under that name.
+        def record(doc_id, rev, ids, **extra):
+            return {"_id": doc_id, "_rev": rev, "_revisions": {"start": int(rev.split("-", 1)[0]), "ids": ids}, **extra}
+
+        big = 10 ** 400
+        first = record("n.md", f"1-{big}", [big])
+        rounded = record("m.md", "1-9007199254740993", [2 ** 53 + 1])
+        sized = record("k.md", "1-s", ["s"], size=big)
+        self.legacy(tmp_path, [first, rounded, sized])
+        parsed = parse_journal((json.dumps(first) + "\n").encode(), name="fresh")
+        fresh = JournalStore(tmp_path / "fresh", PATH_IDENTITY_LEGACY)
+        store = JournalStore(tmp_path, PATH_IDENTITY_LEGACY)
+        try:
+            fresh.apply_journal("fresh", parsed.chunks, parsed.docs, records=parsed.records)
+            for opened in (store, fresh):
+                row = opened._conn.execute("SELECT tree FROM rev_trees WHERE doc_id = ?", ("n.md",)).fetchone()
+                assert json.loads(row[0])[0][1][0] is None
+                opened.apply_journal(JOURNAL_1, {}, [revision("2-b", ["b", None])])
+                assert leaf_revs(opened.leaves("n.md")) == ["2-b"]
+            assert store._tree("n.md") == fresh._tree("n.md")
+            # A number no double holds exactly is rounded in the tree and in the body the
+            # replay stored; the row stays under the name the release before gave it.
+            tree = store._conn.execute("SELECT tree FROM rev_trees WHERE doc_id = ?", ("m.md",)).fetchone()
+            assert json.loads(tree[0])[0][1][0] == 9007199254740992.0
+            assert store.winner("m.md")["_rev"] == "1-9007199254740992"
+            original = store._conn.execute("SELECT doc_json FROM docs WHERE seq_key = ?",
+                                           (_db_key("m.md::1-9007199254740993"),)).fetchone()
+            assert json.loads(original[0])["_revisions"]["ids"] == [2 ** 53 + 1]
+            # A record the replay stored under its own name, its integers rounded: the row
+            # as written is kept aside, and only then.
+            stored = store._conn.execute("SELECT doc_json FROM docs WHERE seq_key = ?", (_db_key("k.md::1-s"),)).fetchone()
+            assert json.loads(stored[0])["size"] == math.inf
+            kept = [json.loads(row[0]) for row in store._conn.execute("SELECT doc_json FROM legacy_bodies")]
+            assert [(row["_id"], row["size"]) for row in kept] == [("k.md", big)]
+            slots = [row[0] for row in store._conn.execute("SELECT seq_key FROM docs ORDER BY seq_key")]
+            assert len(slots) == 6 and _db_key("n.md::1-Infinity") in slots
+        finally:
+            store.close()
+            fresh.close()
+
     def test_records_are_replayed_again_under_the_kept_revision(self, tmp_path):
         self.legacy(tmp_path, [
             revision("1-aaa", ["aaa"]),
