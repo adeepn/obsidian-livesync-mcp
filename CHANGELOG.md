@@ -159,6 +159,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a revision. A body the plugin's deleter declines is declined without a put,
   whatever its revision spells: only a live note's revision is refused as
   PouchDB refuses the put.
+- Store a journal's chunk record over a file of an earlier release that
+  does not read, or reads empty. Such a file stood for the chunk document,
+  so the record was skipped, the file was processed, and a note naming the
+  chunk read the file for good — unreadable, or as empty text. A file that
+  reads as text stands as it did, whatever its data: a device keeps its own
+  document against a record that reads otherwise.
 - Read the state of an earlier release as the journal's decoder reads a
   record when it is rebuilt: an integer literal is a double, where the
   release before kept it exact, so a revision hash beyond every double is

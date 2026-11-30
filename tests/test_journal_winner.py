@@ -1635,6 +1635,28 @@ async def test_a_file_of_an_earlier_release_is_read_only_for_a_chunk_no_document
         await backend.close()
 
 
+@pytest.mark.parametrize("content", [b"\xff\xfe", b""], ids=["unreadable", "empty"])
+async def test_a_chunk_record_is_stored_over_a_file_that_does_not_read_as_one(tmp_path, content):
+    # A file of an earlier release stands for the chunk document only where it reads as a
+    # document's data does: text, and not empty. One that does not read, or reads empty,
+    # stands for nothing — a device skips a chunk record only for a chunk it holds — and
+    # the journal's record is stored as a document over it. The file is processed once;
+    # without the record the note would read the file for good, unreadable or empty.
+    backend, _ = await write_backend(tmp_path)
+    try:
+        piece = "piece of text"
+        chunk = chunk_id_for(piece)
+        legacy_chunk_file(backend, chunk, "written first")
+        backend._store._chunk_path(chunk).write_bytes(content)
+        backend._store.apply_journal("j", {}, [
+            {"_id": chunk, "_rev": "1-c", "type": "leaf", "data": piece},
+            {"_id": "n.md", "_rev": "1-m", "type": "plain", "path": "n.md", "children": [chunk]}])
+        assert backend._store.processed("j") and backend._store.winner(chunk)["data"] == piece
+        assert (await backend.read_note("n.md"))["text"] == piece
+    finally:
+        await backend.close()
+
+
 async def test_a_compact_record_is_received_as_a_chunk_document(tmp_path):
     # Through the backend: a held chunk is kept, two records for one chunk in
     # a file fail it after the first is written, and no file is written for
