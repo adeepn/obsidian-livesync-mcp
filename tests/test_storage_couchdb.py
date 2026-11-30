@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import inspect
+import json
 import logging
 import urllib.parse
 
@@ -397,15 +398,18 @@ async def test_read_legacy_notes_type():
 
 async def test_a_type_compared_loosely_is_that_type():
     # The plugin compares a document's type with `==`, and an array is joined for it: a
-    # body typed ["plain"] is a plain entry. The peer
+    # body typed ["plain"] is a plain entry and one typed ["notes"] a legacy note. The peer
     # reads, lists and describes such a note as that type, the type spelled as a device
     # spells it where it uses it as a string.
-    docs = {"n.md": plain_note("n.md", "n.md", [], type=["plain"])}
+    docs = {"n.md": plain_note("n.md", "n.md", [], type=["plain"]),
+            "old.md": {"_id": "old.md", "path": "old.md", "type": ["notes"], "data": "legacy body"}}
     async with fake_backend(docs) as (backend, _log):
         note = await backend.read_note("n.md")
-        metas = await backend.list_notes()
+        metas = {meta["path"]: meta for meta in await backend.list_notes()}
+        legacy = await backend.read_note("old.md")
     assert (note["text"], note["is_text"], note["meta"]["type"]) == ("", True, "plain")
-    assert [(meta["path"], meta["type"]) for meta in metas] == [("n.md", "plain")]
+    assert (metas["n.md"]["type"], metas["old.md"]["type"]) == ("plain", "notes")
+    assert (legacy["text"], legacy["meta"]["type"]) == ("legacy body", "notes")
 
 
 async def test_an_object_type_is_no_type_the_plugin_knows():
@@ -436,6 +440,25 @@ async def test_a_type_the_engine_cannot_compare_is_refused():
             assert refused.value.diagnostic.code is code
         assert mutation_free(log, len(log))
         assert await backend.list_notes() == []
+
+
+async def test_a_legacy_note_is_deleted_by_a_revision_tombstone():
+    # The plugin's deleter marks a legacy note revision-deleted, its body as stored, where a
+    # plain or newnote entry is marked `deleted` with the time of the deletion.
+    docs = {"old.md": {"_id": "old.md", "path": "old.md", "type": "notes", "data": "legacy body"},
+            "new.md": plain_note("new.md", "new.md", [])}
+    async with fake_vault(docs) as (backend, raw, log):
+        assert await backend.delete_note("old.md") is True
+        assert await backend.delete_note("new.md") is True
+        # The document the backend put: the double answers a read of a deleted document with
+        # 404, by its revision as without one.
+        tombstone = [json.loads(request.content) for request in log
+                     if request.method == "PUT" and urllib.parse.unquote(request.url.path).endswith("/old.md")]
+        new = await stored_doc(raw, "new.md")
+    assert len(tombstone) == 1
+    assert tombstone[0]["_deleted"] is True and "deleted" not in tombstone[0]
+    assert tombstone[0]["data"] == "legacy body" and tombstone[0]["type"] == "notes"
+    assert new["deleted"] is True and "_deleted" not in new and new["mtime"] != 20
 
 
 async def test_read_note_missing_returns_none():

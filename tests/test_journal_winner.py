@@ -503,8 +503,8 @@ def test_fixture_receives_through_the_published_database():
         "legacy-deleted-without-data",
         "deleted-unknown-type", "tombstone-unknown-type", "deleted-unknown-type-children",
         "tombstone-unknown-type-children", "deleted-leaf-type", "tombstone-leaf-type",
-        "deleted-leaf-type-children", "tombstone-leaf-type-children", "plain-array-type",
-        "plain-nested-array-type", "plain-array-type-tombstone",
+        "deleted-leaf-type-children", "tombstone-leaf-type-children", "legacy-live", "plain-array-type",
+        "plain-nested-array-type", "plain-array-type-tombstone", "notes-array-type", "notes-array-type-deleted",
         "object-type", "object-type-tombstone", "unreadable-type", "unreadable-type-deleted",
         "unreadable-type-tombstone", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
@@ -867,7 +867,8 @@ NOT_LIVE = {"untyped", "logical-deletion", "slot-collision-tombstone", "legacy-d
             "logical-deletion-proto-eden-array", "logical-deletion-proto-eden-null",
             "logical-deletion-proto-eden-null-legacy",
             "logical-deletion-proto-eden-null-untyped", "logical-deletion-proto-eden-null-beside-x",
-            "logical-deletion-proto-eden-object", "logical-deletion-proto-attachments"}
+            "logical-deletion-proto-eden-object", "logical-deletion-proto-attachments",
+            "notes-array-type-deleted"}
 # A deletion over a body that carries another path than its own document's: the plugin puts
 # that object as it is, a record its own rebuild check rejects; the peer refuses it.
 FOREIGN_DELETION = {"slot-collision-named-tombstone", "tie-below-every-uuid", "tie-inside-the-uuids",
@@ -916,8 +917,16 @@ def held_as_receiver(backend, doc_id, written, replayed):
     """
     mine = [WRITTEN if written_hash(rev) == written_hash(written) else rev
             for rev in conflicts_of(backend, doc_id)]
-    return next((held for held in replayed
-                 if mine == held["conflicts"] and read_after(backend, held["after"], doc_id)), None)
+    for held in replayed:
+        if held["conflicts"] == {"error": "deleted"}:
+            # A read with the chain fails on the device over a winner the tree marks
+            # revision-deleted. Here the winner is one too: a raw get answers missing.
+            if backend._store.raw_get(doc_id) is None and read_after(backend, held["after"], doc_id):
+                return held
+            continue
+        if mine == held["conflicts"] and read_after(backend, held["after"], doc_id):
+            return held
+    return None
 
 
 @pytest.mark.parametrize("name", STATES)
@@ -1093,7 +1102,10 @@ async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
         assert int(record["_rev"].split("-", 1)[0]) == device["written"]
         assert record["_revisions"]["start"] == device["generation"]
         assert record["_revisions"]["ids"][1:] == device["ancestors"]
-        assert record["deleted"] is True and "_deleted" not in record
+        # The marks as the plugin's deleter leaves them: `deleted` with the time on a plain
+        # or newnote entry, `_deleted` on a legacy note, its body as stored.
+        assert record.get("_deleted") is device["document"].get("_deleted")
+        assert record.get("deleted") is device["document"].get("deleted")
         # The object the raw get returned, marked: the members the device puts, no more.
         assert set(record) - {"_rev", "_revisions"} == set(device["document"]) - {"_rev"}
         held = held_as_receiver(backend, device["id"], record["_rev"], device["replayed"])
@@ -1114,11 +1126,12 @@ async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
         await backend.close()
 
 
-@pytest.mark.parametrize("name", ["plain-array-type", "plain-nested-array-type"])
-async def test_a_type_that_compares_equal_to_a_string_is_that_type(tmp_path, name):
-    kind, text = "plain", ""
+@pytest.mark.parametrize("name, kind, text", [
+    ("legacy-live", "notes", "legacy"), ("notes-array-type", "notes", "legacy"),
+    ("plain-array-type", "plain", ""), ("plain-nested-array-type", "plain", "")])
+async def test_a_type_that_compares_equal_to_a_string_is_that_type(tmp_path, name, kind, text):
     # The plugin compares a document's type with `==`, and an array is joined for it: a
-    # body typed ["plain"] is a plain entry. The peer
+    # body typed ["plain"] is a plain entry and one typed ["notes"] a legacy note. The peer
     # reads and lists such a note as that type, and spells the type as a device spells it
     # where it uses it as a string.
     entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)
@@ -1343,19 +1356,28 @@ async def test_a_winner_the_tree_does_not_name_is_read_as_the_plugin_reads_it_an
         await backend.close()
 
 
-async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_is(tmp_path):
+@pytest.mark.parametrize("leaf", [7, "x"], ids=["number", "string"])
+async def test_a_winner_the_tree_does_not_name_is_copied_and_moved_as_any_note_is(tmp_path, leaf):
     # Copying and moving read the note first: by the plugin's path read, which asks
-    # for no chain, the revision "2-7" is served like any other.
+    # for no chain, the revision "2-7" is served like any other. The rename retires its
+    # source as a file gone is deleted: a legacy note by a revision tombstone, a child of
+    # the revision the tree names. Where the tree names it by a number, the tombstone is
+    # a root beside the live leaf, which stays the winner on a device as here (fixture:
+    # the deletion over `numeric-hash`): the source remains.
     backend, _ = await write_backend(tmp_path)
     try:
         backend._store.apply_journal("seed", {}, [
-            {"_id": "m.md", "_rev": "2-7", "type": "notes", "path": "m.md", "data": "text",
-             "_revisions": {"start": 2, "ids": [7, "a"]}}])
+            {"_id": "m.md", "_rev": f"2-{leaf}", "type": "notes", "path": "m.md", "data": "text",
+             "_revisions": {"start": 2, "ids": [leaf, "a"]}}])
         await backend.copy_note("m.md", "copy.md")
         assert (await backend.read_note("copy.md"))["text"] == "text"
         await backend.rename_note("m.md", "moved.md")
         assert (await backend.read_note("moved.md"))["text"] == "text"
-        assert await backend.read_note("m.md") is None
+        source = await backend.read_note("m.md")
+        if isinstance(leaf, str):
+            assert source is None
+        else:
+            assert source["text"] == "text" and source["rev"] == "2-7"
     finally:
         await backend.close()
 

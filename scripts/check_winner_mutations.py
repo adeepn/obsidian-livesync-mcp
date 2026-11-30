@@ -613,6 +613,9 @@ MUTATIONS = {
         '        if False:\n            raise _unreadable_type(base, path)\n'),
     'couchdb-reads-an-unreadable-type': ('storage_couchdb',
         '        if doc is not None and unreadable_type(doc):\n', '        if False:\n'),
+    # A legacy note is deleted by a revision tombstone, its body as stored.
+    'legacy-deletion-marks-deleted': ('livesync_format',
+        '        return clone_metadata(doc, _deleted=True)\n', '        return clone_metadata(doc, deleted=True, mtime=mtime_ms)\n'),
     # The batch writer releases the bodies it served when it returns.
     'batch-keeps-its-slots': ('revision_tree',
         '    queue.clear()\n    slots = None\n', '    queue.clear()\n'),

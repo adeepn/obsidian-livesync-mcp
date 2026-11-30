@@ -146,14 +146,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   record is held to it member for member.
 - Compare a document's type as the plugin compares it. The plugin compares
   with `==`, and an array is joined for it: a body typed `["plain"]` is a
-  plain entry on a device, where the peer, comparing strings, read none of
-  them: such a note was not read, listed or described, and a save over it
-  took the wrong kind of put. Both
+  plain entry and one typed `["notes"]` a legacy note on a device, where
+  the peer, comparing strings, read neither: such a note was not read,
+  listed or described, and a save over it took the wrong kind of put. Both
   backends now read, list and describe such a note as that type and take
   the base the path read gives. An object used as a primitive with a member
   named `toString` is a TypeError on a device, where the plugin's read of
   the entry fails: the peer refuses such a document with a typed error, by
   every read, save and deletion, and its listings leave it out.
+- Delete a legacy note by a revision tombstone, as the plugin's deleter
+  does: `_deleted` with the body as stored, where a plain or newnote entry
+  is marked `deleted` with the time. The peer had marked a legacy note
+  `deleted` on both backends.
 - Project a record's own `__proto__` member as the database's argument
   clone does: it never survives as a member. An object or null for it is
   the prototype the record is read through while the receive runs — a

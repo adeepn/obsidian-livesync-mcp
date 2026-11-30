@@ -760,14 +760,21 @@ def moved_metadata(source: dict, *, path: str, mtime_ms: int) -> dict:
 
 
 def soft_delete_revision(doc: dict, mtime_ms: int) -> dict:
-    """Return a soft-deleted copy of a metadata document (audit B2).
+    """Return the deletion of a metadata document as the plugin's deleter
+    marks it (audit B2; deleteDBEntryByPath, EntryManagerImpls.ts:757-775).
 
-    The copy only flips ``deleted`` to True and stamps the new mtime.
-    Body-related fields (``children``, ``type``, ``size``) are preserved
-    untouched and the original document is not modified. LiveSync marks
-    deletions this way instead of writing a bare CouchDB tombstone, so a
-    delete can be undone and conflict diffs stay meaningful.
+    A plain or newnote entry is marked ``deleted`` and stamped with the new
+    mtime. A legacy note — no type, or one that compares equal to ``notes``
+    as the plugin compares a type — is marked revision-deleted instead, its
+    body as stored. Body-related fields (``children``, ``type``, ``size``)
+    are preserved untouched and the original document is not modified.
+    LiveSync marks deletions of its entries this way instead of writing a
+    bare CouchDB tombstone, so a delete can be undone and conflict diffs
+    stay meaningful.
     """
+    kind = doc.get("type")
+    if not _js_truthy(kind) or type_is(kind, "notes"):
+        return clone_metadata(doc, _deleted=True)
     return clone_metadata(doc, deleted=True, mtime=mtime_ms)
 
 

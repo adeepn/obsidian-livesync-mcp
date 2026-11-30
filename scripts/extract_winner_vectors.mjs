@@ -1620,20 +1620,28 @@ try {
         [`tombstone-${kind}-type-children`, body({children: [], _deleted: true})]];
     })),
     // A type that is no string but compares equal to one as the plugin compares it (`==`): an
-    // array is joined, so ["plain"] is plain, nested as far as it goes. The path read admits
-    // the body as that type and keeps the type as stored, and the
+    // array is joined, so ["plain"] is plain, nested as far as it goes, and ["notes"] a legacy
+    // note. The path read admits the body as that type and keeps the type as stored, and the
     // save goes by it as by the string's. An object is "[object Object]", a type the plugin
     // does not know: a live one is written over with the object a raw get supplies, a revision
     // tombstone without a revision. An object with a member named toString, which JSON can only
     // make a non-function, cannot be compared at all: the path read fails (a TypeError on the
     // device), and the save and the deletion with it; only a legacy write, which reads no
     // path, goes through. The read of the cases records the first as it does every document.
+    // A live legacy note beside them: its deletion is a revision tombstone, where a plain
+    // entry's marks `deleted` and the time.
+    'legacy-live': [[{_id: 'n.md', _rev: '2-b', type: 'notes', path: 'n.md', data: 'legacy',
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
     'plain-array-type': [[{_id: 'n.md', _rev: '2-b', type: ['plain'], path: 'n.md', children: [],
       _revisions: {start: 2, ids: ['b', 'a']}}]],
     'plain-nested-array-type': [[{_id: 'n.md', _rev: '2-b', type: [['plain']], path: 'n.md', children: [],
       _revisions: {start: 2, ids: ['b', 'a']}}]],
     'plain-array-type-tombstone': [[{_id: 'n.md', _rev: '2-b', type: ['plain'], path: 'n.md', children: [],
       _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'notes-array-type': [[{_id: 'n.md', _rev: '2-b', type: ['notes'], path: 'n.md', data: 'legacy',
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'notes-array-type-deleted': [[{_id: 'n.md', _rev: '2-b', type: ['notes'], path: 'n.md', data: 'legacy',
+      deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
     'object-type': [[{_id: 'n.md', _rev: '2-b', type: {}, path: 'n.md',
       _revisions: {start: 2, ids: ['b', 'a']}}]],
     'object-type-tombstone': [[{_id: 'n.md', _rev: '2-b', type: {}, path: 'n.md',
