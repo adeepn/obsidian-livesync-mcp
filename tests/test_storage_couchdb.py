@@ -11,6 +11,7 @@ import urllib.parse
 import httpx
 import pytest
 
+from diagnostic_hygiene import DiagnosticCode
 from livesync_format import ForbiddenPathError, chunk_id_for
 from storage_base import (
     ConcurrentModification,
@@ -392,6 +393,49 @@ async def test_read_legacy_notes_type():
     assert content["text"] == "legacy body"
     assert content["is_text"] is True
     assert content["meta"]["size"] == len("legacy body")
+
+
+async def test_a_type_compared_loosely_is_that_type():
+    # The plugin compares a document's type with `==`, and an array is joined for it: a
+    # body typed ["plain"] is a plain entry. The peer
+    # reads, lists and describes such a note as that type, the type spelled as a device
+    # spells it where it uses it as a string.
+    docs = {"n.md": plain_note("n.md", "n.md", [], type=["plain"])}
+    async with fake_backend(docs) as (backend, _log):
+        note = await backend.read_note("n.md")
+        metas = await backend.list_notes()
+    assert (note["text"], note["is_text"], note["meta"]["type"]) == ("", True, "plain")
+    assert [(meta["path"], meta["type"]) for meta in metas] == [("n.md", "plain")]
+
+
+async def test_an_object_type_is_no_type_the_plugin_knows():
+    # An object compared with a string is "[object Object]": no type the plugin's path read
+    # answers for, so the note is not read, listed or described.
+    docs = {"n.md": plain_note("n.md", "n.md", [], type={"a": 1})}
+    async with fake_backend(docs) as (backend, _log):
+        assert await backend.read_note("n.md") is None
+        assert await backend.read_text_note("n.md") is None
+        assert await backend.list_notes() == []
+        with pytest.raises(NoteNotFound):
+            await backend.get_meta("n.md")
+
+
+async def test_a_type_the_engine_cannot_compare_is_refused():
+    # The path read compares the type before anything else, and over an object used as a
+    # primitive with a member named toString the engine throws: the plugin's read of the
+    # entry fails, and nothing is saved or deleted over it. The peer answers the typed
+    # error, and its listing leaves the document out.
+    docs = {"n.md": plain_note("n.md", "n.md", [], type={"toString": 1})}
+    async with fake_vault(docs) as (backend, _raw, log):
+        code = DiagnosticCode.IS_CORRUPT_ENTRY_TYPE_IS_NOT_A_VALUE_A_DEVICE_CAN_COMPARE
+        for read in (backend.read_note("n.md"), backend.read_text_note("n.md"), backend.get_meta("n.md"),
+                     backend.write_note("n.md", "body", create=True, overwrite=True),
+                     backend.delete_note("n.md"), backend.copy_note("n.md", "copy.md")):
+            with pytest.raises(StorageError) as refused:
+                await read
+            assert refused.value.diagnostic.code is code
+        assert mutation_free(log, len(log))
+        assert await backend.list_notes() == []
 
 
 async def test_read_note_missing_returns_none():

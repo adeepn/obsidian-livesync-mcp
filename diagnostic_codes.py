@@ -113,3 +113,4 @@ class DiagnosticCode(str, Enum):
     IS_CORRUPT_UNREADABLE_CHUNK_FILE = 'is corrupt: unreadable chunk file'
     IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE = 'is corrupt: the revision tree does not name the winning revision'
     IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY = 'is corrupt: the winning revision has no stored body'
+    IS_CORRUPT_ENTRY_TYPE_IS_NOT_A_VALUE_A_DEVICE_CAN_COMPARE = 'is corrupt: the entry type is not a value a device can compare'

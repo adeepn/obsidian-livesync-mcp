@@ -238,7 +238,7 @@ script unless stated otherwise. No command in this table uses real storage.
 | `node scripts/probe_ingested_blob_size.mjs "$PARITY_COMMON" "$PARITY_WHEELS" "$PARITY_WHEELS_TGZ" "$PARITY_ORACLE/ingested_blob_size_upstream.json"` | `ingested_blob_size_upstream.json`; native ingestion/reflection with in-memory host seams | `test_ingested_blob_size.py`, `test_settings_matrix.py` |
 | `node scripts/probe_journal_checkpoints.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/journal-checkpoints.json"` | Scratch-only probe, no committed fixture; source hashes, native checkpoint assertions | Built-in assertions; `test_storage_journal.py` covers peer lifecycle |
 | `node scripts/probe_size_admission.mjs "$PARITY_COMMON" > "$PARITY_ORACLE/size-admission.json"` | Scratch-only probe, no committed fixture; native rename/Blob-size assertions | Built-in assertions; `test_size_policy.py` covers peer admission |
-| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 690 cases received as 1278 journal files (482 named, 208 random), the device's view after every file (the name and deletion flag its listing goes by, and the plugin's own path read, included), the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's file save, its legacy write and its deletion over seventy-four states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
+| `node scripts/extract_winner_vectors.mjs "$PARITY_COMMON" "$PARITY_POUCHDB_TGZ" tests/fixtures/journal_winner_upstream.json.gz` | `journal_winner_upstream.json.gz`; 690 cases received as 1278 journal files (482 named, 208 random), the device's view after every file (the name and deletion flag its listing goes by, and the plugin's own path read, included), the level adapter's cross-check, `Number` and `parseInt` of 2,118 strings and the 25 characters `Number` trims, the plugin's file save, its legacy write and its deletion over eighty-six states, four bases handed to the put directly and 34 `atob` inputs | `test_journal_winner.py` |
 
 Coercion fixtures have distinct embedded recipe modes. Set only the named mode(s)
 for each invocation; do not inherit other `*_EDGES` variables:
@@ -454,7 +454,7 @@ engine-dependent tree or record, which the peer refuses (see
 under Node's engine (each code point `Number` trims, alone and around a number;
 numeric spellings; digit strings of 300 to 5,000 digits; random strings over
 the characters that can matter) and the result of the plugin's own save,
-write and delete over seventy-eight starting states. Each is made by the
+write and delete over eighty-six starting states. Each is made by the
 plugin's own writer and deleter, `putDBEntry` and `deleteDBEntryByPath`
 (`C:src/managers/EntryManager/EntryManagerImpls.ts`): two spans of that
 module, taken from the pinned source and checked against the pin as the path
@@ -471,7 +471,12 @@ are not stood for); given none, the writer
 writes as a legacy store does — a falsy base is the "latest" target
 (`…:178-184,291-304`) — over the `_rev` a raw `get` supplies, and without one
 where that `get` reports the document missing. A legacy write names no base
-(`write`). A deletion
+(`write`). The starting states include a type that is no string but compares equal to one as the
+plugin compares it (`["plain"]`, nested), an
+object, `[object Object]`, which is no type the plugin knows, and an object with a
+member named `toString`, which the engine cannot compare: its save and its
+deletion are recorded as rejected with what the plugin threw, its legacy write as
+any other. A deletion
 puts the object that `get` returned, a legacy note marked revision-deleted and a plain or new note marked deleted, and writes nothing for a leaf or a type it does not know (`delete`).
 The writer and the deleter put through `put(doc, {force: true})`, and core turns a forced put into an explicit revision with a random id, so the
 document the plugin handed (its members in a fixed order; `null` where the

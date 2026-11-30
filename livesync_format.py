@@ -31,6 +31,7 @@ from copy import deepcopy
 
 from content_splitter import (ContentSplitter, UnsupportedWriterMode, SplitterRefusal,
                               chunk_id_for_piece, _js_truthy, _minimum_number)
+from revision_tree import RecordRefused, _to_string, loose_equals
 from wire_encoding import combine_pairs, text_encoder_string
 
 # Upstream isPlainText (path.ts): extensions stored as plain text chunks.
@@ -74,6 +75,48 @@ def identity_path2id(path: str, identity: str) -> str:
     )
 
 
+def type_is(value, *names: str) -> bool:
+    """Whether a document's ``type`` compares equal to one of ``names`` as the
+    plugin compares a type (``==``: common/utils.ts:334-338,
+    EntryManagerImpls.ts:437-447). A string as itself; an array or an object
+    with the string the engine makes of it, so ``["plain"]`` and
+    ``[["plain"]]`` are plain and ``["notes"]`` a legacy note; a number, a
+    boolean, ``null`` and a missing member with none of them. Where the
+    engine refuses the conversion the answer is False, and
+    :func:`unreadable_type` says so.
+    """
+    try:
+        return any(loose_equals(value, name) for name in names)
+    except RecordRefused:
+        return False
+
+
+def unreadable_type(doc: Mapping) -> bool:
+    """Whether the engine cannot compare the document's ``type`` with a
+    string. The plugin's path read of such a document fails before anything
+    else (``ContentReadError``, EntryManagerImpls.ts:437-447, 471-476): a
+    device reads nothing over it, and saves or deletes nothing over it.
+    """
+    try:
+        loose_equals(doc.get("type"), "type")
+    except RecordRefused:
+        return True
+    return False
+
+
+def type_text(value) -> str:
+    """A document's type as a device spells it where it uses it as a string:
+    nothing for a falsy type, a string itself, an array or an object by the
+    string the engine makes of it."""
+    if not _js_truthy(value):
+        return ""
+    try:
+        return _to_string(value)
+    except RecordRefused:
+        # Not reached for a document the type gates admit.
+        return ""
+
+
 def validate_document_identity(doc: dict, identity: str) -> None:
     """Refuse metadata from another identity before it can alias a note.
 
@@ -86,7 +129,7 @@ def validate_document_identity(doc: dict, identity: str) -> None:
             validate_vault_path(path)
         except ForbiddenPathError:
             return  # hidden/service paths are handled by the existing read gate
-    metadata = (doc.get("type") in ("plain", "newnote", "notes")
+    metadata = (type_is(doc.get("type"), "plain", "newnote", "notes")
                 and not is_service_document_id(str(doc.get("_id", ""))))
     if metadata and isinstance(path, str) and path:
         if doc.get("_id") != identity_path2id(path, identity):
@@ -743,7 +786,7 @@ def is_service_document_id(doc_id: str) -> bool:
 def is_note_metadata(doc: dict) -> bool:
     """Whether a document is note metadata in any state: plain, newnote or
     legacy ``notes`` under a non-service id."""
-    return (doc.get("type") in ("plain", "newnote", "notes")
+    return (type_is(doc.get("type"), "plain", "newnote", "notes")
             and not is_service_document_id(str(doc.get("_id", ""))))
 
 
@@ -790,7 +833,7 @@ def extract_inline_chunks(doc: dict) -> dict[str, str]:
 
 def legacy_body(doc: dict) -> str | None:
     """Return the in-document legacy notes body; refuse malformed bodies."""
-    if doc.get("type") != "notes":
+    if not type_is(doc.get("type"), "notes"):
         return None
     data = doc.get("data")
     if not isinstance(data, str):

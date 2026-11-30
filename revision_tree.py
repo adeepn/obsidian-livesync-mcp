@@ -221,6 +221,35 @@ def _to_primitive(value):
     return _to_string(value)
 
 
+def loose_equals(value, other: str) -> bool:
+    """ECMAScript ``value == other`` for a JSON value and a string, as the
+    plugin compares a document's type (``obj.type == "plain"``,
+    EntryManagerImpls.ts:437-447).
+
+    A string is compared as itself. A number or a boolean with the number
+    the string converts to (:func:`_string_number`: a string that is no
+    number gives NaN, which nothing equals). ``null`` and ``undefined``
+    equal no string. An array or an object with the string the engine makes
+    of it (:func:`_to_primitive`: an array is joined, so ``["plain"]`` and
+    ``[["plain"]]`` are ``plain`` and ``[null]`` is the empty string; an
+    ordinary object is ``[object Object]``). What the engine refuses there
+    it refuses here: an object used as a primitive with a member named
+    ``toString`` that is no function, alone or as an element, is a
+    TypeError; a string longer than a string holds is a RangeError.
+    """
+    if isinstance(value, str):
+        return value == other
+    if isinstance(value, (bool, int, float)):
+        try:
+            left = float(value)
+        except OverflowError:
+            left = math.inf if value > 0 else -math.inf
+        return left == _string_number(other)
+    if value is None or value is UNDEFINED:
+        return False
+    return _to_primitive(value) == other
+
+
 def _to_string_atom(value) -> str:
     """ToString of a JSON value that is neither an array nor an object of a
     clone: :func:`_to_string` spells those."""

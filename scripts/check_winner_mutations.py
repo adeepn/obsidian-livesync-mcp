@@ -14,7 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ['tests/test_journal_winner.py', 'tests/test_journal_store.py', 'tests/test_text_verdict_cache.py',
-         'tests/test_storage_couchdb.py']
+         'tests/test_storage_couchdb.py', 'tests/test_type_comparison.py']
 
 # id: (module, source, mutation)
 MUTATIONS = {
@@ -484,8 +484,8 @@ MUTATIONS = {
     'content-read-indexes-an-array-of-eden-by-nothing': ('journal_store',
         '        members = enumerate(eden)\n', '        members = ()\n'),
     'content-read-lets-a-legacy-body-skip-its-eden': ('journal_store',
-        '        taken = _eden_projection(served.get("eden"))\n        if taken is None:\n            return False\n        if not _js_truthy(kind) or kind == "notes":\n            return True\n',
-        '        if not _js_truthy(kind) or kind == "notes":\n            return True\n        taken = _eden_projection(served.get("eden"))\n        if taken is None:\n            return False\n'),
+        '        taken = _eden_projection(served.get("eden"))\n        if taken is None:\n            return False\n        if not _js_truthy(kind) or type_is(kind, "notes"):\n            return True\n',
+        '        if not _js_truthy(kind) or type_is(kind, "notes"):\n            return True\n        taken = _eden_projection(served.get("eden"))\n        if taken is None:\n            return False\n'),
     # The database clones what it is handed: an own __proto__ member becomes the prototype the
     # record is read through, and never a stored member.
     'clone-keeps-proto-as-a-member': ('revision_tree',
@@ -595,6 +595,24 @@ MUTATIONS = {
     'legacy-body-of-another-row': ('journal_store',
         '                rowid, old_id, old_gen, old_hash = identifiers[index]\n',
         '                rowid, old_id, old_gen, old_hash = identifiers[(index + 1) % len(identifiers)]\n'),
+    # A document's type is compared as the plugin compares it: an array is joined.
+    'type-compared-as-a-string': ('livesync_format',
+        '        return any(loose_equals(value, name) for name in names)\n',
+        '        return any(value == name for name in names)\n'),
+    'loose-equality-joins-nothing': ('revision_tree',
+        '    return _to_primitive(value) == other\n', '    return False\n'),
+    'unreadable-type-admitted': ('livesync_format',
+        '    except RecordRefused:\n        return False\n', '    except RecordRefused:\n        return True\n'),
+    # An object used as a primitive with a member named toString fails the plugin's path read
+    # and its deleter: nothing is read or written over such a document.
+    'unreadable-type-read-as-any': ('journal_store',
+        '        if unreadable_type(body):\n            raise _unreadable_type(body, _display_path(body, doc_id))\n',
+        '        if False:\n            raise _unreadable_type(body, _display_path(body, doc_id))\n'),
+    'unreadable-type-deleted-as-any': ('journal_store',
+        '        if base is not None and unreadable_type(base):\n            raise _unreadable_type(base, path)\n',
+        '        if False:\n            raise _unreadable_type(base, path)\n'),
+    'couchdb-reads-an-unreadable-type': ('storage_couchdb',
+        '        if doc is not None and unreadable_type(doc):\n', '        if False:\n'),
     # The batch writer releases the bodies it served when it returns.
     'batch-keeps-its-slots': ('revision_tree',
         '    queue.clear()\n    slots = None\n', '    queue.clear()\n'),

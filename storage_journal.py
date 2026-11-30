@@ -81,6 +81,8 @@ from livesync_format import (
     clone_metadata, moved_metadata, saved_metadata,
     prepare_file_content,
     is_note_document,
+    type_is,
+    type_text,
     identity_path2id,
     validate_document_identity,
     resolve_path_identity,
@@ -828,7 +830,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         doc = self._winner(store, self._path2id(store, path))
         if doc is None or not is_note_document(doc):
             return None
-        if doc.get('type') != 'newnote':
+        if not type_is(doc.get('type'), 'newnote'):
             return project_note(await self.read_note(path), self.text_scan_max_bytes)
         text = store.scan_newnote(doc, self.text_scan_max_bytes, strict_budget=True)
         meta = self._meta_from_doc(doc)
@@ -888,7 +890,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
         """
         try:
             doc = store.winner(meta["doc_id"])
-            if doc is not None and doc.get('type') == 'newnote':
+            if doc is not None and type_is(doc.get('type'), 'newnote'):
                 return self._meta_from_doc(doc), store.scan_newnote(
                     doc, getattr(self, 'text_scan_max_bytes', DEFAULT_TEXT_SCAN_MAX_BYTES))
             content = store.read_note(meta["doc_id"])
@@ -930,8 +932,12 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
     @staticmethod
     def _winner(store: JournalStore, doc_id: str) -> dict | None:
         """The document the plugin's path read returns
-        (:meth:`JournalStore.winner`), which raises nothing."""
-        return store.winner(doc_id)
+        (:meth:`JournalStore.winner`), its refusal of a document that read
+        fails on as a typed error."""
+        try:
+            return store.winner(doc_id)
+        except ValueError as exc:
+            raise JournalBackend._translate_decode_error(exc) from None
 
     @staticmethod
     def _raw(store: JournalStore, doc_id: str, path: str) -> dict | None:
@@ -992,7 +998,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
             ctime=_as_ms(doc.get("ctime")),
             mtime=_as_ms(doc.get("mtime")),
             size=size,
-            type=str(doc.get("type") or ""),
+            type=type_text(doc.get("type")),
             rev=rev,
         )
 

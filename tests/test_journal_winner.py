@@ -503,7 +503,10 @@ def test_fixture_receives_through_the_published_database():
         "legacy-deleted-without-data",
         "deleted-unknown-type", "tombstone-unknown-type", "deleted-unknown-type-children",
         "tombstone-unknown-type-children", "deleted-leaf-type", "tombstone-leaf-type",
-        "deleted-leaf-type-children", "tombstone-leaf-type-children", "high-root",
+        "deleted-leaf-type-children", "tombstone-leaf-type-children", "plain-array-type",
+        "plain-nested-array-type", "plain-array-type-tombstone",
+        "object-type", "object-type-tombstone", "unreadable-type", "unreadable-type-deleted",
+        "unreadable-type-tombstone", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
         "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
         "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
@@ -517,6 +520,11 @@ def test_fixture_receives_through_the_published_database():
                 # The published database threw inside the put and never answered.
                 assert set(attempt) == {"base", "unsettled", "uncaught"}
                 assert attempt["unsettled"] is True and attempt["uncaught"]
+                continue
+            if "rejected" in attempt:
+                # The plugin's own read or deleter failed before any put: over a type
+                # the engine cannot compare.
+                assert set(attempt) == {"base", "rejected"}
                 continue
             result = attempt["value"]
             # The plugin's own writer or deleter hands the put a document and it is kept
@@ -574,13 +582,15 @@ def test_fixture_receives_through_the_published_database():
                              "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
                              "tombstone-proto-eden-array", "tombstone-encrypted-then-missing-chunk",
                              "tombstone-unknown-type", "tombstone-unknown-type-children",
-                             "tombstone-leaf-type", "tombstone-leaf-type-children", "double-limit-tombstone"],
+                             "tombstone-leaf-type", "tombstone-leaf-type-children",
+                             "object-type-tombstone", "double-limit-tombstone"],
                      "level": ["absent", "missing-tombstone", "tombstone-without-children",
                                "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
                                "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
                                "tombstone-proto-eden-array", "tombstone-encrypted-then-missing-chunk",
                                "tombstone-unknown-type", "tombstone-unknown-type-children",
-                               "tombstone-leaf-type", "tombstone-leaf-type-children", "double-limit-tombstone"]}
+                               "tombstone-leaf-type", "tombstone-leaf-type-children",
+                               "object-type-tombstone", "double-limit-tombstone"]}
     # The content of a deleted entry reads as the plugin reads it: its children are spread, its
     # chunks of eden are taken first, and its other chunks are taken as stored — one held with
     # data that does not decode reads, a missing one after a held one does not; a legacy note
@@ -838,6 +848,12 @@ UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVI
               "double-limit-chain": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "exponent-generation": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "nonfinite-hash-supplied": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE}
+# The plugin's path read compares the type before anything else, and over an object used as
+# a primitive with a member named toString the engine throws: the read fails, and the save
+# and the deletion with it. Nothing is written over such a document.
+UNREADABLE = dict.fromkeys(("unreadable-type", "unreadable-type-deleted", "unreadable-type-tombstone"),
+                           DiagnosticCode.IS_CORRUPT_ENTRY_TYPE_IS_NOT_A_VALUE_A_DEVICE_CAN_COMPARE)
+UNWRITABLE.update(UNREADABLE)
 # Over these a device's published database throws inside the put and nothing is written:
 # a revision-deleted winner whose generation prints with an exponent is handed back by
 # updateDoc to parseDoc, which answers an error, and the tree is read off it
@@ -940,7 +956,11 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         if base is not REFUSED and (device.get("value") or {}).get("ids"):
             assert revisionless is device["value"]["ids"]["hashed"], (name, revisionless, device["value"]["ids"])
         if name in UNWRITABLE:
-            assert device["value"]["ok"] is False
+            if name in UNREADABLE:
+                # The path read failed before the writer was called: no base, no put.
+                assert device == {"base": None, "rejected": "ContentReadError"}
+            else:
+                assert device["value"]["ok"] is False
             with pytest.raises(StorageError) as refused:
                 await backend.write_note("n.md", "body", create=True, overwrite=True)
             assert refused.value.diagnostic.code is UNWRITABLE[name]
@@ -1040,6 +1060,15 @@ async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
     backend, storage = await seeded(entry, tmp_path)
     try:
         device = entry["idb"]["delete"].get("value")
+        if "rejected" in entry["idb"]["delete"]:
+            # The plugin's deleter compares the type with "leaf" before anything else, and
+            # over a type the engine cannot compare it fails before any put.
+            assert name in UNREADABLE and backend._store.raw_get("n.md") is not None
+            with pytest.raises(StorageError) as refused:
+                await backend.delete_note("n.md")
+            assert refused.value.diagnostic.code is UNREADABLE[name]
+            assert storage.put_calls == []
+            return
         if device is not None and device["status"] == 400:
             with pytest.raises(StorageError) as refused:
                 await backend.delete_note("n.md")
@@ -1081,6 +1110,69 @@ async def test_a_deletion_is_put_over_the_object_a_device_reads(tmp_path, name):
             assert note is not None and note["rev"] != record["_rev"]
         else:
             assert await backend.read_note("n.md") is None
+    finally:
+        await backend.close()
+
+
+@pytest.mark.parametrize("name", ["plain-array-type", "plain-nested-array-type"])
+async def test_a_type_that_compares_equal_to_a_string_is_that_type(tmp_path, name):
+    kind, text = "plain", ""
+    # The plugin compares a document's type with `==`, and an array is joined for it: a
+    # body typed ["plain"] is a plain entry. The peer
+    # reads and lists such a note as that type, and spells the type as a device spells it
+    # where it uses it as a string.
+    entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)
+    backend, _ = await seeded(entry, tmp_path)
+    try:
+        note = await backend.read_note("n.md")
+        assert (note["text"], note["is_text"], note["meta"]["type"]) == (text, True, kind)
+        assert await backend.get_meta("n.md") == note["meta"]
+        assert [(meta["path"], meta["type"]) for meta in await backend.list_notes()] == [("n.md", kind)]
+    finally:
+        await backend.close()
+
+
+@pytest.mark.parametrize("name", ["object-type", "object-type-tombstone"])
+async def test_an_object_is_no_type_the_plugin_knows(tmp_path, name):
+    # An object compared with a string is "[object Object]": no type the plugin's path read
+    # answers for, so the note is not read, listed or described, as for a type it does not know.
+    entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)
+    backend, _ = await seeded(entry, tmp_path)
+    try:
+        assert await backend.read_note("n.md") is None
+        assert await backend.read_text_note("n.md") is None
+        assert await backend.list_notes() == []
+    finally:
+        await backend.close()
+
+
+@pytest.mark.parametrize("name", ["unreadable-type", "unreadable-type-deleted", "unreadable-type-tombstone"])
+async def test_a_type_the_engine_cannot_compare_fails_the_read(tmp_path, name):
+    # The path read compares the type before anything else; an object used as a primitive
+    # with a member named toString is a TypeError there, and the plugin's read of the entry
+    # fails. Nothing is read over such a document on a device, and nothing saved or deleted
+    # over it. The peer answers the typed error for a read, and its listing leaves the
+    # document out, where a device's own listing fails on it.
+    entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == name)
+    backend, storage = await seeded(entry, tmp_path)
+    try:
+        code = DiagnosticCode.IS_CORRUPT_ENTRY_TYPE_IS_NOT_A_VALUE_A_DEVICE_CAN_COMPARE
+        for read in (backend.read_note("n.md"), backend.read_text_note("n.md"), backend.get_meta("n.md")):
+            with pytest.raises(StorageError) as refused:
+                await read
+            assert refused.value.diagnostic.code is code
+        with pytest.raises(StorageError) as refused:
+            await backend.write_note("n.md", "body", create=True, overwrite=True)
+        assert refused.value.diagnostic.code is code and storage.put_calls == []
+        if name != "unreadable-type-tombstone":
+            # Over a revision tombstone a raw get reports the document missing: the deleter
+            # writes nothing and answers false.
+            with pytest.raises(StorageError) as refused:
+                await backend.delete_note("n.md")
+            assert refused.value.diagnostic.code is code
+        else:
+            assert await backend.delete_note("n.md") is False
+        assert storage.put_calls == [] and await backend.list_notes() == []
     finally:
         await backend.close()
 

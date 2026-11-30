@@ -464,7 +464,15 @@ try {
         throw error;
       }
     }
-    return {db, base: kind === 'save' ? await saveBase(db) : base};
+    if (kind !== 'save') return {db, base};
+    // A path read that fails (a type the engine cannot compare) ends the attempt; the
+    // database is closed as one a seed refused.
+    try {
+      return {db, base: await saveBase(db)};
+    } catch (error) {
+      await db.close();
+      throw error;
+    }
   }
   // What a device holds that receives the record a put made, as a journal carries it: the same
   // starting state, then the stored document with its chain (new_edits: false), the revision
@@ -1601,9 +1609,9 @@ try {
     // revision of its own there, and the plugin's writer writes over the object a raw get
     // supplies: a put that carries a revision over a document the adapter does not keep
     // deleted, and over a revision tombstone, where that get reports the document missing,
-    // one without. The type alone keeps the path read from a base where a chunk is named
-    // (`-children`): the content of such a body reads; with the member missing it does not,
-    // which would hide the type behind a failed read.
+    // one without. The type alone keeps the path read from a base where the `children` member
+    // is present and empty (`-children`): the content of such a body reads; with the member
+    // missing it does not, which would hide the type behind a failed read.
     ...Object.fromEntries(['unknown', 'leaf'].flatMap(kind => {
       const body = flags => [[{_id: 'n.md', _rev: '2-b', type: kind === 'leaf' ? 'leaf' : 'weird', path: 'n.md',
         ...flags, _revisions: {start: 2, ids: ['b', 'a']}}]];
@@ -1611,6 +1619,31 @@ try {
         [`deleted-${kind}-type-children`, body({children: [], deleted: true})],
         [`tombstone-${kind}-type-children`, body({children: [], _deleted: true})]];
     })),
+    // A type that is no string but compares equal to one as the plugin compares it (`==`): an
+    // array is joined, so ["plain"] is plain, nested as far as it goes. The path read admits
+    // the body as that type and keeps the type as stored, and the
+    // save goes by it as by the string's. An object is "[object Object]", a type the plugin
+    // does not know: a live one is written over with the object a raw get supplies, a revision
+    // tombstone without a revision. An object with a member named toString, which JSON can only
+    // make a non-function, cannot be compared at all: the path read fails (a TypeError on the
+    // device), and the save and the deletion with it; only a legacy write, which reads no
+    // path, goes through. The read of the cases records the first as it does every document.
+    'plain-array-type': [[{_id: 'n.md', _rev: '2-b', type: ['plain'], path: 'n.md', children: [],
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'plain-nested-array-type': [[{_id: 'n.md', _rev: '2-b', type: [['plain']], path: 'n.md', children: [],
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'plain-array-type-tombstone': [[{_id: 'n.md', _rev: '2-b', type: ['plain'], path: 'n.md', children: [],
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'object-type': [[{_id: 'n.md', _rev: '2-b', type: {}, path: 'n.md',
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'object-type-tombstone': [[{_id: 'n.md', _rev: '2-b', type: {}, path: 'n.md',
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'unreadable-type': [[{_id: 'n.md', _rev: '2-b', type: {toString: 1}, path: 'n.md',
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'unreadable-type-deleted': [[{_id: 'n.md', _rev: '2-b', type: {toString: 1}, path: 'n.md', deleted: true,
+      _revisions: {start: 2, ids: ['b', 'a']}}]],
+    'unreadable-type-tombstone': [[{_id: 'n.md', _rev: '2-b', type: {toString: 1}, path: 'n.md',
+      _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
     // A tree whose root is not a first revision: a device stemmed the chain above it.
     'high-root': [[{_id: 'n.md', _rev: '2-x', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 2, ids: ['x']}}]],

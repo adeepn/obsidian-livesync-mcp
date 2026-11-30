@@ -90,6 +90,8 @@ from livesync_format import (
     extract_inline_chunks,
     is_note_document,
     legacy_body,
+    type_is,
+    unreadable_type,
 )
 
 from storage_base import StorageError
@@ -929,7 +931,10 @@ class JournalStore:
 
         The body carries its attachments as stubs, as a device serves a
         document; LiveSync's ``deleted`` flag stays as stored. ``None`` when
-        no document is stored under the kept name.
+        no document is stored under the kept name. Raises
+        :class:`NoteDecodeError` for a document whose ``type`` the engine
+        cannot compare with a string: the plugin's read fails on it before
+        anything else.
         """
         tree = self._tree(doc_id)
         if tree is None:
@@ -939,6 +944,8 @@ class JournalStore:
         if body is None:
             logger.warning('journal state lacks the body of a winning revision')
             return None
+        if unreadable_type(body):
+            raise _unreadable_type(body, _display_path(body, doc_id))
         if is_deleted(tree, winning_rev(tree)) and body["_rev"] != name:
             # A plain get answers deleted, so the read goes on to the revision the
             # keyed listing names, reads that by name and takes it only where the
@@ -972,9 +979,13 @@ class JournalStore:
         """The object a device's deletion is put back with: the body of a
         raw ``get``. Raises :class:`NoteDecodeError` for a revision core
         refuses: the plugin hands that body to ``put``, which fails before
-        anything is written.
+        anything is written. The same for a body whose ``type`` the engine
+        cannot compare: the plugin compares it with ``leaf`` first
+        (EntryManagerImpls.ts:752).
         """
         base = self.raw_get(doc_id)
+        if base is not None and unreadable_type(base):
+            raise _unreadable_type(base, path)
         if base is not None and not valid_rev(base["_rev"]):
             raise NoteDecodeError(PublicDiagnostic(
                 DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
@@ -1071,7 +1082,7 @@ class JournalStore:
         taken = _eden_projection(served.get("eden"))
         if taken is None:
             return False
-        if not _js_truthy(kind) or kind == "notes":
+        if not _js_truthy(kind) or type_is(kind, "notes"):
             return True
         children = served.get("children")
         if isinstance(children, list):
@@ -1199,7 +1210,7 @@ class JournalStore:
         """
         winner = self.winner(doc_id)
         if (winner is None or _js_truthy(winner.get('deleted')) or _js_truthy(winner.get('_deleted'))
-                or winner.get('type') not in ('plain', 'newnote', 'notes')):
+                or not type_is(winner.get("type"), "plain", "newnote", "notes")):
             return None
         if not doc_id.startswith('i:') and not is_note_document(winner):
             return None
@@ -1213,7 +1224,7 @@ class JournalStore:
             raise EncryptedNoteError(PublicDiagnostic(DiagnosticCode.ENCRYPTED_NOTE, paths=(DiagnosticPath(path, remote=True),)))
 
         doc_type = winner.get("type")
-        if doc_type == "notes":
+        if type_is(doc_type, "notes"):
             raw = winner.get("data")
             if isinstance(raw, str) and raw.startswith("%"):
                 raise EncryptedNoteError(PublicDiagnostic(DiagnosticCode.ENCRYPTED_NOTE, paths=(DiagnosticPath(path, remote=True),)))
@@ -1241,12 +1252,12 @@ class JournalStore:
             raise NoteDecodeError(PublicDiagnostic(DiagnosticCode.IS_CORRUPT_INVALID_EDEN_FIELD, paths=(DiagnosticPath(path, remote=True),))) from None
 
         if not children:
-            if doc_type == "plain":
+            if type_is(doc_type, "plain"):
                 return winner, "", None, True
             return winner, None, b"", False
 
         datas = self._chunk_datas(children, inline, path)
-        if doc_type == "plain":
+        if type_is(doc_type, "plain"):
             return winner, assemble_text(datas), None, True
         try:
             body = assemble_binary(datas)
@@ -1425,9 +1436,20 @@ def _path_readable(doc: dict) -> bool:
     """Whether the plugin's path read returns a document for this body
     (``getDBEntryMetaByPath``): nothing for a leaf or for a type it does not
     know; an untyped body and a legacy note as metadata typed ``plain`` with
-    no children."""
+    no children. The type is compared as the plugin compares it
+    (:func:`livesync_format.type_is`): ``["plain"]`` is ``plain``."""
     kind = doc.get("type")
-    return not _js_truthy(kind) or kind in ("notes", "newnote", "plain")
+    return not _js_truthy(kind) or type_is(kind, "notes", "newnote", "plain")
+
+
+def _unreadable_type(doc: dict, path: str) -> NoteDecodeError:
+    """The error of a document whose ``type`` the engine cannot compare with
+    a string: the plugin's path read, save and deletion fail on it before
+    anything else (``ContentReadError``, EntryManagerImpls.ts:437-447,
+    471-476, 752), so nothing is read over it and nothing written."""
+    return NoteDecodeError(PublicDiagnostic(
+        DiagnosticCode.IS_CORRUPT_ENTRY_TYPE_IS_NOT_A_VALUE_A_DEVICE_CAN_COMPARE,
+        paths=(DiagnosticPath(path, remote=True),)))
 
 
 def _named(tree, rev: object) -> bool:
