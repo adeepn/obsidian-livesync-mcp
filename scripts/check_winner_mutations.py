@@ -670,15 +670,19 @@ MUTATIONS = {
         '                    keep(_db_key(_seq_key(doc_id_written, rev_written)), index)\n',
         '                    keep(_seq_key(doc_id_written, rev_written), index)\n'),
     'migration-drops-a-record-its-replay-changes': ('journal_store',
-        '                elif _replay_changed(doc, stored) or json.loads(doc_json) != doc:\n                    archive(index)\n',
-        '                elif json.loads(doc_json) != doc:\n                    archive(index)\n'),
+        '                elif _replay_changed(doc, stored) or rounded:\n                    archive(index)\n',
+        '                elif rounded:\n                    archive(index)\n'),
     # A row whose integers the decoding rounded is kept aside as it was written.
     'migration-drops-a-row-the-decoding-rounded': ('journal_store',
-        '                elif _replay_changed(doc, stored) or json.loads(doc_json) != doc:\n                    archive(index)\n',
+        '                elif _replay_changed(doc, stored) or rounded:\n                    archive(index)\n',
         '                elif _replay_changed(doc, stored):\n                    archive(index)\n'),
+    # The rounding is recorded as the row is read, never by reading it a second time.
+    'migration-misses-a-rounded-integer': ('journal_store',
+        '                if isinstance(value, float):\n                    rounded.append(True)\n',
+        '                if False:\n                    rounded.append(True)\n'),
     # A legacy row's integer literal is a double, as the journal's decoder reads it.
     'migration-keeps-exact-integers': ('journal_store',
-        '                doc = json.loads(doc_json, parse_int=_json_integer)\n', '                doc = json.loads(doc_json)\n'),
+        '                doc = json.loads(doc_json, parse_int=legacy_integer)\n', '                doc = json.loads(doc_json)\n'),
     'migration-keeps-every-record-twice': ('journal_store',
         '    return kept(record, elsewhere) != kept(body, {"_id", "_rev", "_deleted"})\n',
         '    return True\n'),

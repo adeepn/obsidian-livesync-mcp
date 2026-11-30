@@ -20,6 +20,7 @@ import math
 import os
 import sqlite3
 import threading
+import sys
 import tracemalloc
 from pathlib import Path
 import unicodedata
@@ -488,6 +489,42 @@ class TestLegacyState:
         finally:
             store.close()
             fresh.close()
+
+    @pytest.mark.skipif(not hasattr(sys, "set_int_max_str_digits"), reason="no interpreter digit limit")
+    @pytest.mark.parametrize("digits, written_under, opened_under", [(5001, 0, None), (641, None, 640)],
+                             ids=["limit-off", "default-then-640"])
+    def test_an_integer_longer_than_the_digit_limit_is_read(self, tmp_path, digits, written_under, opened_under):
+        # The release before wrote a row under a digit limit the interpreter may not run
+        # with now: none at all, or the default where the peer is opened with a lower one.
+        # The ordinary decoder refuses such a literal; the journal's decoder rounds it, and
+        # so does the migration, reading the row once and keeping it as written.
+        literal = "1" + "0" * (digits - 1)
+        limit = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(written_under if written_under is not None else limit)
+        try:
+            record = {"_id": "n.md", "_rev": "1-a", "_revisions": {"start": 1, "ids": ["a"]}, "extra": int(literal)}
+            self.legacy(tmp_path, [record])
+        finally:
+            sys.set_int_max_str_digits(limit)
+        sys.set_int_max_str_digits(opened_under if opened_under is not None else limit)
+        try:
+            text = ('{"_id": "n.md", "_rev": "1-a", "_revisions": {"start": 1, "ids": ["a"]}, "extra": '
+                    + literal + "}\n")
+            parsed = parse_journal(text.encode(), name="fresh")
+            fresh = JournalStore(tmp_path / "fresh", PATH_IDENTITY_LEGACY)
+            store = JournalStore(tmp_path, PATH_IDENTITY_LEGACY)
+            try:
+                fresh.apply_journal("fresh", parsed.chunks, parsed.docs, records=parsed.records)
+                assert store._tree("n.md") == fresh._tree("n.md") and store.winner("n.md") == fresh.winner("n.md")
+                assert store.winner("n.md")["extra"] == math.inf
+                kept = [row[0] for row in store._conn.execute("SELECT doc_json FROM legacy_bodies")]
+                assert len(kept) == 1 and literal in kept[0]
+                assert [row[0] for row in store._conn.execute("SELECT seq_key FROM docs")] == [_db_key("n.md::1-a")]
+            finally:
+                store.close()
+                fresh.close()
+        finally:
+            sys.set_int_max_str_digits(limit)
 
     def test_records_are_replayed_again_under_the_kept_revision(self, tmp_path):
         self.legacy(tmp_path, [

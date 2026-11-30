@@ -557,6 +557,19 @@ class JournalStore:
                 return self._conn.execute(
                     "SELECT doc_json FROM docs_legacy WHERE rowid = ?", (rowid,)).fetchone()[0]
 
+            # Whether the decoding rounded an integer of the row being read: the journal's
+            # hook answers a float where a double does not hold the literal exact, Infinity
+            # beyond every one of them. The row is not read a second time with the ordinary
+            # decoder, which refuses a literal longer than the interpreter's digit limit —
+            # a limit the release before may have run without.
+            rounded = []
+
+            def legacy_integer(digits):
+                value = _json_integer(digits)
+                if isinstance(value, float):
+                    rounded.append(True)
+                return value
+
             # Which by-sequence slot, as it is spelled in the table, holds whose body, so
             # that a legacy row whose body is overwritten, compacted or never kept is kept
             # aside before the old table goes.
@@ -607,7 +620,8 @@ class JournalStore:
                 # root beside it instead of under it. The row itself is kept as that
                 # release wrote it: under its own name where the replay stored none, and
                 # aside where the replay stored the record under that name.
-                doc = json.loads(doc_json, parse_int=_json_integer)
+                rounded.clear()
+                doc = json.loads(doc_json, parse_int=legacy_integer)
                 # A stub may name an attachment a row replayed just before stored.
                 plan = plan_file([doc], self._tree, has_attachment=self._has_attachment)
                 if plan.failed:
@@ -628,7 +642,7 @@ class JournalStore:
                             (original, _db_key(doc_id), _db_key(name), doc_json),
                         )
                         keep(original, index)
-                elif _replay_changed(doc, stored) or json.loads(doc_json) != doc:
+                elif _replay_changed(doc, stored) or rounded:
                     archive(index)
                 if not held.get(index) and index not in archived:
                     archive(index)
