@@ -933,8 +933,8 @@ class JournalStore:
         document; LiveSync's ``deleted`` flag stays as stored. ``None`` when
         no document is stored under the kept name. Raises
         :class:`NoteDecodeError` for a document whose ``type`` the engine
-        cannot compare with a string: the plugin's read fails on it before
-        anything else.
+        cannot compare with a string, where the read reaches the type: the
+        plugin's read fails on it there.
         """
         tree = self._tree(doc_id)
         if tree is None:
@@ -944,14 +944,17 @@ class JournalStore:
         if body is None:
             logger.warning('journal state lacks the body of a winning revision')
             return None
-        if unreadable_type(body):
-            raise _unreadable_type(body, _display_path(body, doc_id))
         if is_deleted(tree, winning_rev(tree)) and body["_rev"] != name:
             # A plain get answers deleted, so the read goes on to the revision the
             # keyed listing names, reads that by name and takes it only where the
             # slot's key decodes back to the name it asked for. A name that holds a
             # colon does not (decodeDoc: the key is cut at its last colon).
             return None
+        # The type is compared where the read reaches it: after the revision the
+        # listing named is confirmed by the one the body spells
+        # (EntryManagerImpls.ts:427-447).
+        if unreadable_type(body):
+            raise _unreadable_type(body, _display_path(body, doc_id))
         return _served(body, _js_truthy(body.get("_deleted")) or is_deleted(tree, body["_rev"]))
 
     def raw_get(self, doc_id: str) -> dict | None:

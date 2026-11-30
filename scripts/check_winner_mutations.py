@@ -611,6 +611,10 @@ MUTATIONS = {
     'unreadable-type-deleted-as-any': ('journal_store',
         '        if base is not None and unreadable_type(base):\n            raise _unreadable_type(base, path)\n',
         '        if False:\n            raise _unreadable_type(base, path)\n'),
+    # The type is compared only after the revision the listing named is confirmed.
+    'type-compared-before-confirmation': ('journal_store',
+        '        if is_deleted(tree, winning_rev(tree)) and body["_rev"] != name:\n',
+        '        if unreadable_type(body):\n            raise _unreadable_type(body, _display_path(body, doc_id))\n        if is_deleted(tree, winning_rev(tree)) and body["_rev"] != name:\n'),
     'couchdb-reads-an-unreadable-type': ('storage_couchdb',
         '        if doc is not None and unreadable_type(doc):\n', '        if False:\n'),
     # A legacy note is deleted by a revision tombstone, its body as stored.

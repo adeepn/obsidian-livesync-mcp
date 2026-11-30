@@ -1652,6 +1652,13 @@ try {
       _revisions: {start: 2, ids: ['b', 'a']}}]],
     'unreadable-type-tombstone': [[{_id: 'n.md', _rev: '2-b', type: {toString: 1}, path: 'n.md',
       _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]],
+    // The same type over a revision tombstone whose revision holds a colon. The IndexedDB
+    // adapter reads the revision back cut at the colon, the read by name does not confirm
+    // the indexed one, and the path read answers absent before it compares the type: the
+    // save names no base, a raw get reports the document missing, and the put goes without
+    // a revision. The level core reads the revision whole, compares the type, and fails.
+    'unreadable-colon-tombstone': [[{_id: 'n.md', _rev: '2-b:c', type: {toString: 1}, path: 'n.md', children: [],
+      _deleted: true, _revisions: {start: 2, ids: ['b:c', 'a']}}]],
     // A tree whose root is not a first revision: a device stemmed the chain above it.
     'high-root': [[{_id: 'n.md', _rev: '2-x', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 2, ids: ['x']}}]],

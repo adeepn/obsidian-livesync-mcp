@@ -506,7 +506,7 @@ def test_fixture_receives_through_the_published_database():
         "deleted-leaf-type-children", "tombstone-leaf-type-children", "legacy-live", "plain-array-type",
         "plain-nested-array-type", "plain-array-type-tombstone", "notes-array-type", "notes-array-type-deleted",
         "object-type", "object-type-tombstone", "unreadable-type", "unreadable-type-deleted",
-        "unreadable-type-tombstone", "high-root",
+        "unreadable-type-tombstone", "unreadable-colon-tombstone", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
         "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
         "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
@@ -583,7 +583,7 @@ def test_fixture_receives_through_the_published_database():
                              "tombstone-proto-eden-array", "tombstone-encrypted-then-missing-chunk",
                              "tombstone-unknown-type", "tombstone-unknown-type-children",
                              "tombstone-leaf-type", "tombstone-leaf-type-children",
-                             "object-type-tombstone", "double-limit-tombstone"],
+                             "object-type-tombstone", "unreadable-colon-tombstone", "double-limit-tombstone"],
                      "level": ["absent", "missing-tombstone", "tombstone-without-children",
                                "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
                                "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
@@ -646,8 +646,8 @@ def test_fixture_receives_through_the_published_database():
     # core, which read it back, and names none on IDB.
     assert [entry["name"] for entry in FIXTURE["writes"] if entry["idb"] != entry["level"]] == [
         "colon-revision", "slot-collision", "slot-collision-ctime", "slot-collision-deep", "slot-collision-named-tombstone",
-        "slot-collision-tombstone", "colon-tombstone", "exponent-tombstone", "exponent-tombstone-chain",
-        "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
+        "slot-collision-tombstone", "colon-tombstone", "unreadable-colon-tombstone", "exponent-tombstone",
+        "exponent-tombstone-chain", "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
         "nonfinite-hash-and-null-tombstone"]
     assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
             if entry["idb"][op].get("value") and entry["idb"][op]["value"]["status"] == 500
@@ -1186,6 +1186,32 @@ async def test_a_type_the_engine_cannot_compare_fails_the_read(tmp_path, name):
         else:
             assert await backend.delete_note("n.md") is False
         assert storage.put_calls == [] and await backend.list_notes() == []
+    finally:
+        await backend.close()
+
+
+async def test_a_type_is_compared_only_where_the_read_reaches_it(tmp_path):
+    # Over a revision tombstone whose revision holds a colon the IndexedDB adapter reads
+    # the revision back cut at the colon; the revision the listing named is not confirmed
+    # by the one the body spells, and the path read answers absent before it compares the
+    # type. Nothing is read; a save names no base of its own, a raw get reports the
+    # document missing, and the put goes without a revision. The level core reads the
+    # revision whole and fails on the type (fixture: the save, rejected there).
+    entry = next(entry for entry in FIXTURE["writes"] if entry["name"] == "unreadable-colon-tombstone")
+    backend, storage = await seeded(entry, tmp_path)
+    try:
+        assert entry["level"]["save"] == {"base": None, "rejected": "ContentReadError"}
+        assert await backend.read_note("n.md") is None and await backend.read_text_note("n.md") is None
+        with pytest.raises(NoteNotFound):
+            await backend.get_meta("n.md")
+        assert await backend.list_notes() == [] and await backend.delete_note("n.md") is False
+        assert storage.put_calls == []
+        await backend.write_note("n.md", "body", create=True, overwrite=True)
+        record = published_records(storage)[0]
+        device = entry["idb"]["save"]["value"]
+        assert (device["ids"]["hashed"], int(record["_rev"].split("-", 1)[0]), record["_revisions"]["ids"][1:]) == (
+            True, 3, ["b:c", "a"])
+        assert not named_as_a_uuid(record["_rev"]) and (await backend.read_note("n.md"))["text"] == "body"
     finally:
         await backend.close()
 

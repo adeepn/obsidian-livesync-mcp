@@ -153,7 +153,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the base the path read gives. An object used as a primitive with a member
   named `toString` is a TypeError on a device, where the plugin's read of
   the entry fails: the peer refuses such a document with a typed error, by
-  every read, save and deletion, and its listings leave it out.
+  every read, save and deletion that reaches the type, and its listings leave
+  it out. Where the adapter reads a revision back cut at a colon, the path
+  read answers absent before it compares the type, and a save goes on without
+  a revision.
 - Delete a legacy note by a revision tombstone, as the plugin's deleter
   does: `_deleted` with the body as stored, where a plain or newnote entry
   is marked `deleted` with the time. The peer had marked a legacy note
