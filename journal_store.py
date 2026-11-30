@@ -980,12 +980,17 @@ class JournalStore:
 
     def delete_base(self, doc_id: str, path: str) -> dict | None:
         """The object a device's deletion is put back with: the body of a
-        raw ``get``. Raises :class:`NoteDecodeError` for a revision core
-        refuses, over a live note alone: the plugin hands that body to
-        ``put``, which fails before anything is written. Any other body its
-        deleter declines without a put, whatever its revision spells. The
-        same for a body whose ``type`` the engine cannot compare: the plugin
-        compares it with ``leaf`` first (EntryManagerImpls.ts:752-783).
+        raw ``get``. Raises :class:`NoteDecodeError` over a live note whose
+        revision core refuses: the peer hands that body to its put, which
+        fails before anything is written. That it puts a live note alone is
+        the peer's boundary, the deletion policy: the plugin's deleter puts
+        a plain or newnote entry whatever its ``deleted`` flag, and a legacy
+        or an untyped body too, and the put is what parses the revision. A
+        leaf or a type the plugin does not know its deleter declines
+        without a put, and so does the peer, whatever the revision spells.
+        A body whose ``type`` the engine cannot compare is refused first:
+        the plugin compares it with ``leaf`` before anything else
+        (EntryManagerImpls.ts:752-783).
         """
         base = self.raw_get(doc_id)
         if base is not None and unreadable_type(base):
