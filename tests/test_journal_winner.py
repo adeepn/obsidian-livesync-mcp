@@ -1192,7 +1192,7 @@ async def test_a_type_the_engine_cannot_compare_fails_the_read(tmp_path, name):
         await backend.close()
 
 
-async def test_a_type_is_compared_only_where_the_read_reaches_it(tmp_path):
+async def test_a_type_is_compared_only_where_the_read_reaches_it(tmp_path, monkeypatch):
     # Over a revision tombstone whose revision holds a colon the IndexedDB adapter reads
     # the revision back cut at the colon; the revision the listing named is not confirmed
     # by the one the body spells, and the path read answers absent before it compares the
@@ -1208,12 +1208,16 @@ async def test_a_type_is_compared_only_where_the_read_reaches_it(tmp_path):
             await backend.get_meta("n.md")
         assert await backend.list_notes() == [] and await backend.delete_note("n.md") is False
         assert storage.put_calls == []
+        # The put went without a revision, so the peer draws the id uniformly, not by uuid4.
+        # A uniform draw happens to be shaped as a uuid one time in thirty-two: the draw is
+        # told apart by what it returns, not by the id's shape.
+        monkeypatch.setattr(storage_journal.uuid, "uuid4", lambda: types.SimpleNamespace(hex="b" * 32))
         await backend.write_note("n.md", "body", create=True, overwrite=True)
         record = published_records(storage)[0]
         device = entry["idb"]["save"]["value"]
         assert (device["ids"]["hashed"], int(record["_rev"].split("-", 1)[0]), record["_revisions"]["ids"][1:]) == (
             True, 3, ["b:c", "a"])
-        assert not named_as_a_uuid(record["_rev"]) and (await backend.read_note("n.md"))["text"] == "body"
+        assert record["_rev"] != "3-" + "b" * 32 and (await backend.read_note("n.md"))["text"] == "body"
     finally:
         await backend.close()
 
