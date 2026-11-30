@@ -760,12 +760,15 @@ class JournalStore:
     def _cache_only(self, doc_id: str) -> bool:
         """A chunk this state holds as a file and no document.
 
-        Only a readable, nonempty file of an earlier release stands for the
-        chunk document. One that does not read, or reads empty, stands for
-        nothing, and the journal's record for the chunk is stored as a
-        document over it: a device skips a record only for a chunk it holds.
-        A file that reads with other data stands as it is — a device keeps
-        its own document against a record that reads otherwise too.
+        A file of an earlier release stands for the chunk document only
+        where it reads as a document's data does: as text, empty or not — a
+        chunk of empty data is a chunk a device holds, and skips a later
+        record for. One that does not read stands for nothing, and the
+        journal's record for the chunk is stored as a document over it: a
+        device skips a record only for a chunk it holds, and a document of
+        its own it can always read. A file that reads with other data stands
+        as it is — a device keeps its own document against a record that
+        reads otherwise too.
         """
         try:
             chunk_file = self._chunk_path(doc_id)
@@ -774,9 +777,10 @@ class JournalStore:
         if not chunk_file.is_file():
             return False
         try:
-            return chunk_file.read_bytes().decode("utf-8") != ""
+            chunk_file.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return False
+        return True
 
     def _plan(self, records: list[dict]):
         """Plan the file's records against the stored state, reading each tree once."""

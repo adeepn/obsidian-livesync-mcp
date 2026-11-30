@@ -1635,24 +1635,45 @@ async def test_a_file_of_an_earlier_release_is_read_only_for_a_chunk_no_document
         await backend.close()
 
 
-@pytest.mark.parametrize("content", [b"\xff\xfe", b""], ids=["unreadable", "empty"])
-async def test_a_chunk_record_is_stored_over_a_file_that_does_not_read_as_one(tmp_path, content):
+async def test_a_chunk_record_is_stored_over_a_file_that_does_not_read(tmp_path):
     # A file of an earlier release stands for the chunk document only where it reads as a
-    # document's data does: text, and not empty. One that does not read, or reads empty,
-    # stands for nothing — a device skips a chunk record only for a chunk it holds — and
-    # the journal's record is stored as a document over it. The file is processed once;
-    # without the record the note would read the file for good, unreadable or empty.
+    # document's data does: as text. One that does not read stands for nothing — a device
+    # skips a chunk record only for a chunk it holds — and the journal's record is stored as
+    # a document over it. The file is processed once; without the record the note would read
+    # the file for good, unreadable.
     backend, _ = await write_backend(tmp_path)
     try:
         piece = "piece of text"
         chunk = chunk_id_for(piece)
         legacy_chunk_file(backend, chunk, "written first")
-        backend._store._chunk_path(chunk).write_bytes(content)
+        backend._store._chunk_path(chunk).write_bytes(b"\xff\xfe")
         backend._store.apply_journal("j", {}, [
             {"_id": chunk, "_rev": "1-c", "type": "leaf", "data": piece},
             {"_id": "n.md", "_rev": "1-m", "type": "plain", "path": "n.md", "children": [chunk]}])
         assert backend._store.processed("j") and backend._store.winner(chunk)["data"] == piece
         assert (await backend.read_note("n.md"))["text"] == piece
+    finally:
+        await backend.close()
+
+
+async def test_an_empty_file_of_an_earlier_release_is_an_empty_chunk(tmp_path):
+    # A chunk of empty data is a chunk: a release before chunk documents wrote one as an
+    # empty file, and a device holds one as a document. Either skips a later record for the
+    # chunk, and a note naming the chunk reads "" — as a device reads it (native PouchDB,
+    # both adapters; the parity review of round 41).
+    backend, _ = await write_backend(tmp_path)
+    try:
+        chunk = chunk_id_for("empty")
+        legacy_chunk_file(backend, chunk, "written first")
+        backend._store._chunk_path(chunk).write_bytes(b"")
+        backend._store.apply_journal("j", {}, [
+            {"_id": "n.md", "_rev": "1-m", "type": "plain", "path": "n.md", "children": [chunk]}])
+        assert (await backend.read_note("n.md"))["text"] == ""
+        backend._store.apply_journal("later", {}, [
+            {"_id": chunk, "_rev": "1-c", "type": "leaf", "data": "replacement"},
+            {"_id": "n.md", "_rev": "2-m", "type": "plain", "path": "n.md", "children": [chunk]}])
+        assert backend._store.processed("later") and backend._store._tree(chunk) is None
+        assert (await backend.read_note("n.md"))["text"] == ""
     finally:
         await backend.close()
 

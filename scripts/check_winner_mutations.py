@@ -634,7 +634,8 @@ MUTATIONS = {
         '                "SELECT rowid, doc_id, gen, rev_hash, doc_json FROM docs_legacy ORDER BY rowid"\n            ).fetchall()\n'),
     # A file of an earlier release stands for a chunk document only where it reads as one.
     'cache-only-stands-on-any-file': ('journal_store',
-        '            return chunk_file.read_bytes().decode("utf-8") != ""\n', '            return True\n'),
+        '            chunk_file.read_bytes().decode("utf-8")\n        except (OSError, UnicodeDecodeError):\n',
+        '            pass\n        except (OSError, UnicodeDecodeError):\n'),
     'content-read-takes-a-deleted-chunk': ('journal_store',
         '            body = None if deleted else self._body(name, kept)\n',
         '            body = self._body(name, kept)\n'),
