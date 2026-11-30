@@ -1487,14 +1487,21 @@ class CouchDBBackend(TextAccessPolicy, DeviceSelection):
     async def delete_note(
         self, path: str, expected_rev: str | None = None
     ) -> bool:
-        """Soft-delete the note; ``True`` iff a live note was deleted.
+        """Delete the note as the plugin's deleter does; ``True`` iff a live
+        note was deleted.
 
-        Deletion is a new document revision with ``deleted: true``
-        (``children``/``type``/``path`` preserved — audit B2), never a
-        bare HTTP DELETE: a CouchDB tombstone would drop the body
-        LiveSync needs to undo the deletion, and chunk deletion is
-        reserved for LiveSync's own GC (audit B1). ``expected_rev``
-        guards the read-through race exactly as in ``write_note``.
+        A plain or newnote entry is deleted by a new document revision
+        with ``deleted: true`` (``children``/``type``/``path`` preserved
+        — audit B2), never a bare HTTP DELETE: a CouchDB tombstone would
+        drop the body LiveSync needs to undo the deletion, and chunk
+        deletion is reserved for LiveSync's own GC (audit B1). A legacy
+        note is deleted by a revision with ``_deleted: true``, its body as
+        stored, as the plugin's deleter marks it (EntryManagerImpls.ts:757-761):
+        the document is then deleted for a reader that names no revision, as
+        it is on a device. The peer removes no earlier revision itself; how
+        long the server keeps a deleted document's revisions is the
+        server's. ``expected_rev`` guards the read-through race exactly as
+        in ``write_note``.
         """
         self.check_writer_support()
         validate_vault_path(path)

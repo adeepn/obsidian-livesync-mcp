@@ -115,7 +115,7 @@ combination. [Source inventory and caveats](superpowers/specs/2026-11-23-setting
 | `idDerivationVersion`, `idDerivationKey` | 0 legacy / 1 keyed | Identical for unencrypted vaults | Validate version/key configuration; unencrypted IDs follow upstream |
 | `useJWT`, `jwtAlgorithm`, `jwtKey`, `jwtKid`, `jwtSub`, `jwtExpDuration` | HS256 / HS512 / ES256 / ES512 | Identical JWT wire format | Explicit connection env; zero duration uses five minutes; per-backend cached Bearer tokens, raw EC signatures; [setup](connecting-storage.md#couchdb-jwt-authentication) |
 | `enableCompression` | false / true | Identical | CouchDB always reads compressed data; writes follow the vault (absent: false), verified on real CouchDB. Non-lossy CR/LF, surrogate and BOM exceptions below; reserved literal prefixes disclose decoded reads or refuse invalid input; journal forces off |
-| `deleteMetadataOfDeletedFiles` | Boolean, default false | Deliberate difference | Always publish `deleted: true` soft deletion, never `_deleted`; devices honour either deletion marker; retain body/chunk references |
+| `deleteMetadataOfDeletedFiles` | Boolean, default false | Deliberate difference | Publish the plugin's deletion on a plain or newnote entry as `deleted: true`, never `_deleted`; devices honour either deletion marker; retain body/chunk references. A legacy note is deleted by `_deleted`, as the plugin's deleter marks it |
 | `automaticallyDeleteMetadataOfDeletedFiles` | Days, default 0 (disabled) | Deliberate difference | Never expire or purge deletion history; device-side maintenance remains separate |
 | `disableMarkdownAutoMerge` | Boolean | Deliberate difference | No automatic Markdown merge; CouchDB mutations refuse unresolved siblings; journal applies PouchDB's winner rule |
 | `resolveConflictsByNewerFile` | Boolean | Deliberate difference | No mtime-based conflict resolver; resolve in Obsidian before editing a conflicted CouchDB note |
@@ -213,8 +213,13 @@ Caller-provided lone units retain Blob ingress replacement with
 - E2EE and obfuscated paths are unsupported; use an unencrypted, unobfuscated
   vault until [#3](https://github.com/adeepn/obsidian-livesync-mcp/issues/3) /
   [#4](https://github.com/adeepn/obsidian-livesync-mcp/issues/4) are implemented.
-- Deletion always publishes a soft `deleted: true` revision, retaining body and
-  chunk references; the peer never purges deletion history. Devices honour this
+- Deletion publishes the plugin's deletion: a plain or newnote entry as a soft
+  `deleted: true` revision, retaining body and chunk references; a legacy note
+  (typed `notes`, or not typed) as `_deleted: true` with its body as stored, as
+  the plugin's deleter marks it — the document is then deleted for a reader that
+  names no revision, as it is on a device. The peer itself never purges deletion
+  history: it removes no earlier revision, and how long a server keeps a deleted
+  document's revisions is the server's. Devices honour this
   marker even when configured to publish `_deleted` themselves. The peer does
   not implement `deleteMetadataOfDeletedFiles` or timed
   `automaticallyDeleteMetadataOfDeletedFiles` cleanup. Run any intentional

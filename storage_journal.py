@@ -1371,7 +1371,8 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
     async def delete_note(
         self, path: str, expected_rev: str | None = None
     ) -> bool:
-        """Append a soft deletion, preserving all body references."""
+        """Append the plugin's deletion, preserving the body: ``deleted`` on a
+        plain or newnote entry, ``_deleted`` on a legacy note."""
         self.check_writer_support()
         validate_vault_path(path)
         await self.check_selection(path)
