@@ -1597,14 +1597,20 @@ try {
     // A legacy note is metadata with no children; it reads whatever it holds.
     'legacy-deleted-without-data': [[{_id: 'n.md', _rev: '2-b', type: 'notes', path: 'n.md', deleted: true,
       _revisions: {start: 2, ids: ['b', 'a']}}]],
-    // A type the plugin's path read returns nothing for, at a note's id: the save names no
-    // revision, and PouchDB answers a conflict over a document it does not keep deleted.
-    ...Object.fromEntries(['unknown', 'leaf'].flatMap(kind => [
-      [`deleted-${kind}-type`, [[{_id: 'n.md', _rev: '2-b', type: kind === 'leaf' ? 'leaf' : 'weird', path: 'n.md',
-        deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]]],
-      [`tombstone-${kind}-type`, [[{_id: 'n.md', _rev: '2-b', type: kind === 'leaf' ? 'leaf' : 'weird', path: 'n.md',
-        _deleted: true, _revisions: {start: 2, ids: ['b', 'a']}}]]],
-    ])),
+    // A type the plugin's path read returns nothing for, at a note's id. The save names no
+    // revision of its own there, and the plugin's writer writes over the object a raw get
+    // supplies: a put that carries a revision over a document the adapter does not keep
+    // deleted, and over a revision tombstone, where that get reports the document missing,
+    // one without. The type alone keeps the path read from a base where a chunk is named
+    // (`-children`): the content of such a body reads; with the member missing it does not,
+    // which would hide the type behind a failed read.
+    ...Object.fromEntries(['unknown', 'leaf'].flatMap(kind => {
+      const body = flags => [[{_id: 'n.md', _rev: '2-b', type: kind === 'leaf' ? 'leaf' : 'weird', path: 'n.md',
+        ...flags, _revisions: {start: 2, ids: ['b', 'a']}}]];
+      return [[`deleted-${kind}-type`, body({deleted: true})], [`tombstone-${kind}-type`, body({_deleted: true})],
+        [`deleted-${kind}-type-children`, body({children: [], deleted: true})],
+        [`tombstone-${kind}-type-children`, body({children: [], _deleted: true})]];
+    })),
     // A tree whose root is not a first revision: a device stemmed the chain above it.
     'high-root': [[{_id: 'n.md', _rev: '2-x', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 2, ids: ['x']}}]],

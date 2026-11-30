@@ -501,7 +501,9 @@ def test_fixture_receives_through_the_published_database():
         "tombstone-proto-eden-array", "tombstone-proto-eden-null", "logical-deletion-proto-attachments",
         "tombstone-encrypted-then-missing-chunk",
         "legacy-deleted-without-data",
-        "deleted-unknown-type", "tombstone-unknown-type", "deleted-leaf-type", "tombstone-leaf-type", "high-root",
+        "deleted-unknown-type", "tombstone-unknown-type", "deleted-unknown-type-children",
+        "tombstone-unknown-type-children", "deleted-leaf-type", "tombstone-leaf-type",
+        "deleted-leaf-type-children", "tombstone-leaf-type-children", "high-root",
         "high-root-tombstone", "zero-root", "zero-root-tombstone", "zero-deep", "double-limit",
         "double-limit-chain", "double-limit-tombstone", "exponent-generation", "exponent-tombstone",
         "exponent-tombstone-chain", "double-edge", "double-edge-chain", "double-edge-tombstone",
@@ -571,12 +573,14 @@ def test_fixture_receives_through_the_published_database():
                              "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
                              "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
                              "tombstone-proto-eden-array", "tombstone-encrypted-then-missing-chunk",
-                             "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"],
+                             "tombstone-unknown-type", "tombstone-unknown-type-children",
+                             "tombstone-leaf-type", "tombstone-leaf-type-children", "double-limit-tombstone"],
                      "level": ["absent", "missing-tombstone", "tombstone-without-children",
                                "tombstone-missing-chunk", "tombstone-eden-null", "tombstone-eden-array-null",
                                "tombstone-legacy-eden-null", "tombstone-untyped-eden-null",
                                "tombstone-proto-eden-array", "tombstone-encrypted-then-missing-chunk",
-                               "tombstone-unknown-type", "tombstone-leaf-type", "double-limit-tombstone"]}
+                               "tombstone-unknown-type", "tombstone-unknown-type-children",
+                               "tombstone-leaf-type", "tombstone-leaf-type-children", "double-limit-tombstone"]}
     # The content of a deleted entry reads as the plugin reads it: its children are spread, its
     # chunks of eden are taken first, and its other chunks are taken as stored — one held with
     # data that does not decode reads, a missing one after a held one does not; a legacy note
@@ -593,15 +597,22 @@ def test_fixture_receives_through_the_published_database():
         "tombstone-legacy-eden-null", "tombstone-untyped-eden-null", "logical-deletion-eden-null",
         "tombstone-eden-astral", "logical-deletion-eden-astral", "tombstone-encrypted-then-missing-chunk",
         "legacy-deleted-without-data", "deleted-unknown-type", "tombstone-unknown-type",
-        "deleted-leaf-type", "tombstone-leaf-type")] == [
+        "deleted-leaf-type", "tombstone-leaf-type", "deleted-leaf-type-children", "tombstone-leaf-type-children",
+        "deleted-unknown-type-children", "tombstone-unknown-type-children")] == [
         (None, True), (named, True), (None, True), (named, True), (None, True), (None, True), (None, True),
         (None, True), (None, True), (named, True), (named, True), (None, True), (named, True),
-        (None, True), (None, True), (None, True), (None, True)]
+        (None, True), (None, True), (None, True), (None, True), (None, True), (None, True), (None, True), (None, True)]
     # Over an entry the path read does not serve as a base and a raw get does, the plugin's
     # writer names the new revision under that one: its child, named by a uuid.
     for name in ("logical-deletion-eden-null", "logical-deletion-proto-eden-array",
-                 "deleted-unknown-type", "deleted-leaf-type"):
+                 "deleted-unknown-type", "deleted-leaf-type", "deleted-unknown-type-children",
+                 "deleted-leaf-type-children"):
         assert (saves[name]["value"]["document"]["_rev"], saves[name]["value"]["ids"]["hashed"]) == ("2-b", False)
+    # Over a revision tombstone of such a type a raw get reports the document missing: the
+    # plugin hands the put no revision, and PouchDB hashes the document.
+    for name in ("tombstone-unknown-type", "tombstone-leaf-type", "tombstone-unknown-type-children",
+                 "tombstone-leaf-type-children"):
+        assert "_rev" not in saves[name]["value"]["document"] and saves[name]["value"]["ids"]["hashed"] is True
     for adapter in ("idb", "level"):
         assert [(entry["name"], op) for entry in FIXTURE["writes"] for op in ("save", "delete")
                 if (value := entry[adapter][op].get("value")) and value["ok"] and value["ids"]["hashed"]] == [
@@ -906,9 +917,9 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
     try:
         device = entry["idb"]["save"]
         try:
-            base = backend._store.put_base("n.md", "n.md")[0]
+            base, revisionless = backend._store.put_base("n.md", "n.md")
         except ValueError:
-            base = REFUSED
+            base, revisionless = REFUSED, None
         if device["base"] is None:
             # The plugin's save names no revision of its own: its writer writes with the one
             # a raw get supplies, as a legacy store does, or without one where that get
@@ -922,6 +933,12 @@ async def test_a_file_is_put_over_the_base_a_device_reads(tmp_path, name):
         else:
             assert base is not None and base is not REFUSED
             assert (base["_id"], base["_rev"]) == (device["base"]["id"], device["base"]["rev"])
+        # The put is of the device's kind: without a revision, where PouchDB hashes the
+        # document, or carrying one, where it names the new revision by a uuid. Over a
+        # revision tombstone of a type the path read does not admit the type alone keeps the
+        # tombstone from being the base, and the put goes without a revision.
+        if base is not REFUSED and (device.get("value") or {}).get("ids"):
+            assert revisionless is device["value"]["ids"]["hashed"], (name, revisionless, device["value"]["ids"])
         if name in UNWRITABLE:
             assert device["value"]["ok"] is False
             with pytest.raises(StorageError) as refused:

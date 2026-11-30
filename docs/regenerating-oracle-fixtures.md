@@ -454,7 +454,7 @@ engine-dependent tree or record, which the peer refuses (see
 under Node's engine (each code point `Number` trims, alone and around a number;
 numeric spellings; digit strings of 300 to 5,000 digits; random strings over
 the characters that can matter) and the result of the plugin's own save,
-write and delete over seventy-four starting states. Each is made by the
+write and delete over seventy-eight starting states. Each is made by the
 plugin's own writer and deleter, `putDBEntry` and `deleteDBEntryByPath`
 (`C:src/managers/EntryManager/EntryManagerImpls.ts`): two spans of that
 module, taken from the pinned source and checked against the pin as the path
