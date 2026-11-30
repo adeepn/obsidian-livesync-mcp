@@ -485,7 +485,7 @@ def test_fixture_receives_through_the_published_database():
     assert len(FIXTURE["base64"]) == 34 and sum(vector["ok"] for vector in FIXTURE["base64"]) == 18
     assert [entry["name"] for entry in FIXTURE["writes"]] == [
         "absent", "live", "logical-deletion", "revision-tombstone", "untyped", "conflicted",
-        "tombstone-above-deletion", "colon-revision", "slot-collision", "slot-collision-ctime",
+        "tombstone-above-deletion", "colon-revision", "colon-revision-unknown-type", "slot-collision", "slot-collision-ctime",
         "ordinary-field", "ordinary-overflow-field", "slot-collision-groups",
         "repeated-hash-chain", "repeated-hash-ancestors", "branch-shared-base",
         "branch-shared-base-two-roots", "branch-shared-base-live", "slot-collision-deep",
@@ -645,7 +645,8 @@ def test_fixture_receives_through_the_published_database():
     # revision-deleted winner whose name holds a colon carries the revision on the level
     # core, which read it back, and names none on IDB.
     assert [entry["name"] for entry in FIXTURE["writes"] if entry["idb"] != entry["level"]] == [
-        "colon-revision", "slot-collision", "slot-collision-ctime", "slot-collision-deep", "slot-collision-named-tombstone",
+        "colon-revision", "colon-revision-unknown-type", "slot-collision", "slot-collision-ctime",
+        "slot-collision-deep", "slot-collision-named-tombstone",
         "slot-collision-tombstone", "colon-tombstone", "unreadable-colon-tombstone", "exponent-tombstone",
         "exponent-tombstone-chain", "tie-below-every-uuid", "tie-inside-the-uuids", "tie-at-the-greatest-uuid",
         "nonfinite-hash-and-null-tombstone"]
@@ -842,6 +843,7 @@ STATES = [entry["name"] for entry in FIXTURE["writes"]]
 # a deleted entry whose content does not read, the winner's own revision — and without one
 # only where that get reports the document missing.
 UNWRITABLE = {"colon-revision": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVISION,
+              "colon-revision-unknown-type": DiagnosticCode.EXISTING_NOTE_HAS_AN_INVALID_REVISION,
               "missing-body": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,
               "padded-tombstone": DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
               "double-limit": DiagnosticCode.IS_CORRUPT_THE_WINNING_REVISION_HAS_NO_STORED_BODY,

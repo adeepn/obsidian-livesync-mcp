@@ -981,15 +981,16 @@ class JournalStore:
     def delete_base(self, doc_id: str, path: str) -> dict | None:
         """The object a device's deletion is put back with: the body of a
         raw ``get``. Raises :class:`NoteDecodeError` for a revision core
-        refuses: the plugin hands that body to ``put``, which fails before
-        anything is written. The same for a body whose ``type`` the engine
-        cannot compare: the plugin compares it with ``leaf`` first
-        (EntryManagerImpls.ts:752).
+        refuses, over a live note alone: the plugin hands that body to
+        ``put``, which fails before anything is written. Any other body its
+        deleter declines without a put, whatever its revision spells. The
+        same for a body whose ``type`` the engine cannot compare: the plugin
+        compares it with ``leaf`` first (EntryManagerImpls.ts:752-783).
         """
         base = self.raw_get(doc_id)
         if base is not None and unreadable_type(base):
             raise _unreadable_type(base, path)
-        if base is not None and not valid_rev(base["_rev"]):
+        if base is not None and is_note_document(base) and not valid_rev(base["_rev"]):
             raise NoteDecodeError(PublicDiagnostic(
                 DiagnosticCode.IS_CORRUPT_REVISION_NOT_NAMED_BY_THE_TREE,
                 paths=(DiagnosticPath(path, remote=True),)))

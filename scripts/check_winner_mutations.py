@@ -352,8 +352,12 @@ MUTATIONS = {
         '        body = self._body(doc_id, self._kept(doc_id, tree)[0])\n        return None if body is None else _with_stubs(body)\n',
         '        body = self._body(doc_id, self._kept(doc_id, tree)[0])\n        revision_chain(tree, body["_rev"])\n        return None if body is None else _with_stubs(body)\n'),
     'raw-get-accepts-an-invalid-revision': ('journal_store',
-        '        if base is not None and not valid_rev(base["_rev"]):\n',
+        '        if base is not None and is_note_document(base) and not valid_rev(base["_rev"]):\n',
         '        if False:\n'),
+    # A body the deleter declines is declined without a put: its revision is never parsed.
+    'declined-body-has-its-revision-parsed': ('journal_store',
+        '        if base is not None and is_note_document(base) and not valid_rev(base["_rev"]):\n',
+        '        if base is not None and not valid_rev(base["_rev"]):\n'),
     'served-body-loses-a-stored-deletion': ('journal_store',
         '    if deleted:\n        body["_deleted"] = True\n    return body\n',
         '    if deleted:\n        body["_deleted"] = True\n    else:\n        body.pop("_deleted", None)\n    return body\n'),

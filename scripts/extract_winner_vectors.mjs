@@ -1493,6 +1493,11 @@ try {
       doc('3-d', ['d', 'c', 'a'], {_id: 'n.md', _deleted: true})]],
     'colon-revision': [[{_id: 'n.md', _rev: '1-a:b', type: 'plain', path: 'n.md', children: [],
       _revisions: {start: 1, ids: ['a:b']}}]],
+    // The same revision over a body of a type the plugin does not know: its deleter declines
+    // the body without a put, so the revision is never parsed; its writer takes the object a
+    // raw get supplies, whose revision the IndexedDB adapter read back cut at the colon.
+    'colon-revision-unknown-type': [[{_id: 'n.md', _rev: '1-a:b', type: 'unknown', path: 'n.md', children: [],
+      _revisions: {start: 1, ids: ['a:b']}}]],
     'slot-collision': [[{...A, _id: 'n.md', path: 'n.md'}, {...B, _id: 'n.md::1-x', path: 'n.md::1-x'}]],
     // The same two documents, the body the path read gives carrying a creation time of its
     // own: a save takes its creation time from the file, which the peer does not have, so it

@@ -156,7 +156,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every read, save and deletion that reaches the type, and its listings leave
   it out. Where the adapter reads a revision back cut at a colon, the path
   read answers absent before it compares the type, and a save goes on without
-  a revision.
+  a revision. A body the plugin's deleter declines is declined without a put,
+  whatever its revision spells: only a live note's revision is refused as
+  PouchDB refuses the put.
 - Delete a legacy note by a revision tombstone, as the plugin's deleter
   does: `_deleted` with the body as stored, where a plain or newnote entry
   is marked `deleted` with the time. The peer had marked a legacy note
