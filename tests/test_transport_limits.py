@@ -5,6 +5,7 @@ selects four attempts; serviceFeatures/targetFilter.ts:132-149 has no deadline.
 The peer retains single-attempt unconditional publication for outcome safety.
 """
 from dataclasses import replace
+from io import BytesIO
 import queue
 
 import pytest
@@ -172,3 +173,36 @@ def test_retried_unsupported_conditional_keeps_uncertainty(monkeypatch):
     with pytest.raises(OutcomeUnknown):
         storage.put_if_absent('journal', b'data')
     assert len(calls) == 2
+
+
+def test_write_client_keeps_the_addressing_style(monkeypatch):
+    """The one-attempt client for unconditional writes addresses the bucket as configured.
+
+    Config.merge rebuilds from constructor arguments, so the addressing style
+    assigned afterwards was dropped: with more than one attempt configured,
+    the fallback PUT went path-style to a virtual-hosted endpoint.
+    """
+    from urllib.parse import urlsplit
+    from botocore.awsrequest import AWSResponse
+    from object_storage import Boto3ObjectStorage
+    storage = Boto3ObjectStorage(replace(make_cfg(endpoint='https://objects.example'),
+                                         max_attempts=4, force_path_style=False))
+    assert storage._client.meta.config.s3 == storage._write_client.meta.config.s3 == {
+        'addressing_style': 'virtual'}
+    assert storage._write_client.meta.config.retries['total_max_attempts'] == 1
+    seen = []
+
+    class Raw(BytesIO):
+        def stream(self, amt=None, decode_content=False):
+            yield self.read()
+
+    def send(request):
+        seen.append(request)
+        body = b'data' if request.method == 'GET' else b''
+        return AWSResponse(request.url, 200, {'content-length': str(len(body))}, Raw(body))
+    for client in (storage._client, storage._write_client):
+        monkeypatch.setattr(client._endpoint.http_session, 'send', send)
+    storage.put('k', b'data')
+    assert storage.get('k') == b'data'
+    assert [urlsplit(request.url).hostname for request in seen] == [
+        'test-bucket.objects.example', 'test-bucket.objects.example']

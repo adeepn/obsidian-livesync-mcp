@@ -151,8 +151,15 @@ class Boto3ObjectStorage:
         self._conditional_retries = cfg.max_attempts > 1
         self._write_client = self._client
         if cfg.max_attempts != 1:
-            write_kwargs = {**client_kwargs, "config": client_config.merge(
-                Config(retries={"total_max_attempts": 1}))}
+            # Built field by field: Config.merge rebuilds from constructor
+            # arguments and drops the addressing style assigned above, which
+            # sent unconditional writes path-style whatever the config says.
+            write_kwargs = {**client_kwargs, "config": Config(
+                connect_timeout=cfg.connect_timeout_seconds,
+                read_timeout=cfg.read_timeout_seconds,
+                retries={"total_max_attempts": 1},
+                s3=client_config.s3,
+            )}
             self._write_client = boto3.client("s3", **write_kwargs)
         self.custom_headers_count = len(cfg.custom_headers)
         if cfg.custom_headers:
