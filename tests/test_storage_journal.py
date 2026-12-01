@@ -148,14 +148,17 @@ class TestStartup:
         )
         with caplog.at_level(logging.WARNING, logger="storage_journal"):
             await backend.startup_check()
+        # The flag says a device rebuilt the remote. The peer neither rebuilds
+        # nor replays everything again on it; the warning must not say so.
         assert any(
             record.name == "storage_journal"
             and record.levelno == logging.WARNING
-            and "locked" in record.message
-            and "remote marked as rebuilt" in record.message
-            and "peer performs full replay" in record.message
+            and "locked: true (advisory)" in record.message
+            and "remote rebuilt" in record.message
+            and "keeps its local state and replays journal files as usual" in record.message
             for record in caplog.records
         )
+        assert not any("full replay" in record.message for record in caplog.records)
         await backend.close()
 
     async def test_journals_without_milestone_refused(self, tmp_path):
