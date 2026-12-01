@@ -184,10 +184,11 @@ lookup of the endpoint and each of its addresses outside that count. Only a
 quick failure is repeated, one that returned within S3_CONNECT_TIMEOUT_SECONDS
 of the call's beginning, the time allowed to make one connection. A timeout
 exception, or a failure that returned later, ends the call whatever the
-count: a repeat adds one attempt that began early, and a slow store never
-has its wait repeated. Each repeat waits the SDK's backoff: under half a
-second for transport failures, up to 7 s for throttling responses and up to
-5 s more per retry when the store sends x-amz-retry-after.
+count. A repeat is decided only while the call is still within that budget;
+its backoff and the attempt that follows are not bounded by it, so a slow
+store never has its wait repeated. Each repeat waits the SDK's backoff: under
+half a second for transport failures, up to 7 s for throttling responses and
+up to 5 s more per retry when the store sends x-amz-retry-after.
 
 An unsupported-conditional response after a lost-response retry is also outcome
 unknown; it cannot safely select the exists+put fallback. A first-attempt
