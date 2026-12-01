@@ -208,14 +208,15 @@ async def test_every_mutating_tool_reports_exact_retry_class(backend, monkeypatc
         assert 'blind retry can duplicate' not in result
 
 
+@pytest.mark.parametrize('attempts', [1, 4])
 @pytest.mark.parametrize('method', ['put', 'put_if_absent'])
 @pytest.mark.parametrize('failure', ['connect', 'read', 'reset', 400, 403, 404, 409, 500])
-def test_s3_put_classifies_refusal_before_send_and_unknown(method, failure, monkeypatch):
+def test_s3_put_classifies_refusal_before_send_and_unknown(method, failure, attempts, monkeypatch):
     from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError, ConnectionClosedError
     from object_storage import Boto3ObjectStorage
     from tests.test_object_storage import make_cfg
     from storage_base import StorageError
-    storage = Boto3ObjectStorage(make_cfg())
+    storage = Boto3ObjectStorage(make_cfg(max_attempts=attempts))
     if failure == 'connect':
         error = EndpointConnectionError(endpoint_url='http://test.invalid')
     elif failure == 'read':
@@ -226,10 +227,15 @@ def test_s3_put_classifies_refusal_before_send_and_unknown(method, failure, monk
         error = ClientError({'Error': {'Code': str(failure)}, 'ResponseMetadata': {'HTTPStatusCode': failure}}, 'PutObject')
     def fail(**kwargs):
         raise error
-    monkeypatch.setattr(storage._client, 'put_object', fail)
+    # With more than one attempt configured the unconditional put has its own client.
+    for client in {storage._client, storage._write_client}:
+        monkeypatch.setattr(client, 'put_object', fail)
     with pytest.raises(StorageError) as caught:
         getattr(storage, method)('1-docs.jsonl.gz', b'payload')
     unknown = failure in ('read', 'reset', 500)
+    # A terminal failure of a conditional create that may have been repeated
+    # says nothing about the earlier attempts; the unconditional put is never repeated.
+    unknown = unknown or (method == 'put_if_absent' and attempts > 1)
     assert (type(caught.value).__name__ == 'OutcomeUnknown') == unknown
 
 

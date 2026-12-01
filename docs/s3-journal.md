@@ -148,10 +148,10 @@ are exposed, never header names or values.
 ## Transport policy
 
 S3_CONNECT_TIMEOUT_SECONDS=5 and S3_READ_TIMEOUT_SECONDS=30 accept positive
-finite seconds; raise and restart for slow healthy storage. S3_MAX_ATTEMPTS=1
-accepts a positive integer and includes the initial attempt. Upstream
-`MinioStorageAdapter.ts:70-80` configures four attempts. Set S3_MAX_ATTEMPTS=4
-to allow that count on list/get/exists and conditional put_if_absent.
+finite seconds; raise and restart for slow healthy storage. S3_MAX_ATTEMPTS=4
+accepts a positive integer and includes the initial attempt; it is the count
+upstream `MinioStorageAdapter.ts:70-80` configures. S3_MAX_ATTEMPTS=1 restores
+a single attempt on list/get/exists and conditional put_if_absent.
 
 | Call | SDK attempt policy | Lost-response consequence |
 | --- | --- | --- |
@@ -159,12 +159,22 @@ to allow that count on list/get/exists and conditional put_if_absent.
 | put_if_absent | Configured count | A retried 412 triggers exact byte read-back at the original key: identical bytes confirm that publication; absent, different or unreadable bytes retain the recovery record and report Outcome unknown. Only a non-retried collision allocates another candidate. Terminal failures retain outcome unknown because an earlier attempt may have succeeded |
 | unconditional put (exists+put fallback) | Always one | Outcome unknown; publication stops without retry; re-read before deciding to retry |
 
-The default stays one because an accepted upload with a lost response is
-ambiguous. Hidden unconditional retries could conceal that outcome. Conditional
-retries cannot overwrite an existing key, but can leave an extra immutable
-journal candidate after a lost response. This does not remove the fallback's
-exists+put race on providers without conditional-write support. Custom headers
-and timeouts apply to both SDK clients.
+Reads and conditional creates default to the device's four attempts, so a
+connection the store closes or refuses is repeated instead of failing the tool
+call. One attempt was the default while an accepted upload with a lost
+response was ambiguous; that holds for the unconditional put only, which
+always stays at one attempt. Conditional retries cannot overwrite an existing
+key, but can leave an extra immutable journal candidate after a lost response.
+This does not remove the fallback's exists+put race on providers without
+conditional-write support. Custom headers and timeouts apply to both SDK
+clients.
+
+An S3 call runs on the server's event loop: while it waits, no other request
+is served. With four attempts a failing call takes its timeout four times
+plus the SDK's backoff (under half a second for transport failures, up to
+7 s for throttling responses): about 20 s when the endpoint cannot be reached
+(connect timeout 5 s) and about 2 min when it accepts the connection and does
+not answer (read timeout 30 s). S3_MAX_ATTEMPTS=1 bounds both at one timeout.
 
 An unsupported-conditional response after a lost-response retry is also outcome
 unknown; it cannot safely select the exists+put fallback. A first-attempt

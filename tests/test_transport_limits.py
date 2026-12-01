@@ -122,8 +122,42 @@ def test_transport_defaults():
     c = load_config(COUCHDB_ENV)
     s = load_config(S3_ENV)
     assert (c.couchdb.connect_timeout_seconds, c.couchdb.io_timeout_seconds) == (5, 30)
-    assert (s.s3.connect_timeout_seconds, s.s3.read_timeout_seconds, s.s3.max_attempts) == (5, 30, 1)
+    assert (s.s3.connect_timeout_seconds, s.s3.read_timeout_seconds, s.s3.max_attempts) == (5, 30, 4)
     assert c.selection_timeout_seconds == s.selection_timeout_seconds == 5
+
+
+def test_default_attempts_repeat_a_refused_connection(monkeypatch):
+    """The device's count needs no configuration.
+
+    A connection the store refuses is repeated three times on a read; the
+    unconditional put stays at one attempt, so its lost response is reported.
+    """
+    from botocore.exceptions import EndpointConnectionError
+    from object_storage import Boto3ObjectStorage
+    from storage_base import MutationNotApplied, StorageUnavailable
+    storage = Boto3ObjectStorage(load_config(S3_ENV).s3)
+    assert storage._client.meta.config.retries['total_max_attempts'] == 4
+    assert storage._write_client is not storage._client
+    assert storage._write_client.meta.config.retries['total_max_attempts'] == 1
+    calls = []
+    def send(request):
+        calls.append(request)
+        raise EndpointConnectionError(endpoint_url='http://synthetic.invalid')
+    monkeypatch.setattr('botocore.endpoint.time.sleep', lambda seconds: None)
+    for client in (storage._client, storage._write_client):
+        monkeypatch.setattr(client._endpoint.http_session, 'send', send)
+    for read in (lambda: storage.get('journal'), storage.list, lambda: storage.exists('journal')):
+        calls.clear()
+        with pytest.raises(StorageUnavailable):
+            read()
+        assert len(calls) == 4
+    calls.clear()
+    with pytest.raises(MutationNotApplied):
+        storage.put('journal', b'data')
+    assert len(calls) == 1
+    single = Boto3ObjectStorage(replace(load_config(S3_ENV).s3, max_attempts=1))
+    assert single._client.meta.config.retries['total_max_attempts'] == 1
+    assert single._write_client is single._client
 
 
 def test_selection_timeout_remedy_names_override():

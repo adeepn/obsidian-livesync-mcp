@@ -119,7 +119,9 @@ def test_s3_adapter_typed_failures(monkeypatch, failure, operation, method):
            ClientError({'Error':{'Code':'SlowDown' if failure == 'throttle' else 'NoSuchKey','Message':'SECRET'},
                         'ResponseMetadata':{'HTTPStatusCode':503 if failure == 'throttle' else 404}}, method))
     def fail(**kwargs): raise exc
-    monkeypatch.setattr(adapter._client, method, fail)
+    # The unconditional put has its own client unless one attempt is configured.
+    for client in {adapter._client, adapter._write_client}:
+        monkeypatch.setattr(client, method, fail)
     if failure == 'missing' and operation in {'GET','HEAD'}:
         assert (adapter.get('a') if operation == 'GET' else adapter.exists('a')) in (None, False)
         return  # ordinary absence is not a storage failure

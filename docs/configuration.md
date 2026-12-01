@@ -25,7 +25,7 @@ are read only for the selected backend. Empty defaults below mean an empty strin
 | `COUCHDB_IO_TIMEOUT_SECONDS` | `30` | Optional | Positive finite seconds for CouchDB read, write and pool |
 | `S3_CONNECT_TIMEOUT_SECONDS` | `5` | Optional | Positive finite seconds for S3 connection |
 | `S3_READ_TIMEOUT_SECONDS` | `30` | Optional | Positive finite seconds for S3 response reads |
-| `S3_MAX_ATTEMPTS` | `1` | Optional | Positive integer SDK attempts for reads and conditional writes; unconditional PUT always one |
+| `S3_MAX_ATTEMPTS` | `4` | Optional | Positive integer SDK attempts for reads and conditional writes, the plugin's count; unconditional PUT always one |
 | `LIVESYNC_FRONTMATTER_MAX_NODES` | `20000` | Optional | Positive integer expanded YAML nodes for properties/tags only |
 | `LIVESYNC_FRONTMATTER_MAX_BYTES` | `4194304` | Optional | Positive integer expanded UTF-8 string/key bytes for properties/tags only |
 | `LIVESYNC_FRONTMATTER_MAX_DEPTH` | `200` | Optional | Positive integer property nesting depth; parser runtime ceiling also applies |

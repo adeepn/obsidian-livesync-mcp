@@ -105,8 +105,9 @@ class Boto3ObjectStorage:
     virtual-host addressing (path by default). AWS proper with an empty
     endpoint keeps boto3's default addressing and needs ``region`` in the URI.
     Connect/read defaults are 5/30 seconds, configurable via S3Config. Reads
-    and conditional creates use the configured attempt count (default one);
-    unconditional writes always use one attempt to expose ambiguous outcomes.
+    and conditional creates use the configured attempt count (the device's
+    four by default); unconditional writes always use one attempt to expose
+    ambiguous outcomes. A call runs on the caller's thread until it returns.
 
     Keys are prefix-relative: the adapter prepends ``cfg.prefix`` on the
     wire and strips it from listing results. Failures other than a

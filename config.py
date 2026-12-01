@@ -77,7 +77,9 @@ class S3Config:
     Connection fields come from ``LIVESYNC_S3_URI`` or individual S3 variables.
     ``state_dir`` (env ``S3_STATE_DIR``) is where the peer keeps its cached
     journal state; ``refresh_min_interval_sec`` (env
-    ``S3_REFRESH_MIN_INTERVAL_SEC``) throttles refresh calls.
+    ``S3_REFRESH_MIN_INTERVAL_SEC``) throttles refresh calls;
+    ``max_attempts`` (env ``S3_MAX_ATTEMPTS``) is the SDK attempt count for
+    reads and conditional creates.
     """
 
     endpoint: str
@@ -96,7 +98,10 @@ class S3Config:
     force_path_style: bool = True
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 30.0
-    max_attempts: int = 1
+    # MinioStorageAdapter.ts:70-80 requests four attempts. The adapter keeps
+    # unconditional writes at one whatever this says: a lost response there is
+    # ambiguous.
+    max_attempts: int = 4
 
 
 @dataclass(frozen=True)
@@ -580,7 +585,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         s3 = replace(s3,
             connect_timeout_seconds=_positive_transport(env, "S3_CONNECT_TIMEOUT_SECONDS", 5),
             read_timeout_seconds=_positive_transport(env, "S3_READ_TIMEOUT_SECONDS", 30),
-            max_attempts=_positive_transport(env, "S3_MAX_ATTEMPTS", 1, integer=True))
+            max_attempts=_positive_transport(env, "S3_MAX_ATTEMPTS", 4, integer=True))
     selection_timeout_seconds = _positive_transport(env, "LIVESYNC_SELECTION_TIMEOUT_SECONDS", 5)
     api_key, oauth_password, oauth_client_id, oauth_client_secret = _load_auth(env)
 
