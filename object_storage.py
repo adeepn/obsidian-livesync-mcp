@@ -98,6 +98,22 @@ def _is_missing(exc: ClientError) -> bool:
     return status == 404
 
 
+def _single_attempt(exc: Exception) -> bool:
+    """Whether the failure of a client call means that one request was sent.
+
+    The SDK records on every parsed response how many retries preceded it, and
+    it raises a credential or parameter error before it sends anything. Any
+    other exception may be the last of several attempts.
+    """
+    if isinstance(exc, (NoCredentialsError, PartialCredentialsError, ParamValidationError)):
+        return True
+    if isinstance(exc, ClientError):
+        retries = exc.response.get("ResponseMetadata", {}).get("RetryAttempts")
+        if type(retries) is int:
+            return retries == 0
+    return False
+
+
 class Boto3ObjectStorage:
     """boto3 implementation of :class:`JournalObjectStorage`.
 
@@ -221,10 +237,12 @@ class Boto3ObjectStorage:
 
     def _put_failure(self, key: str, exc: Exception, *, may_have_retried=False) -> StorageError:
         public = self._unavailable("PUT", key, exc).diagnostic
-        # A terminal pre-dispatch error says nothing about earlier attempts.
-        # With retries enabled, retain uncertainty instead of discarding the
-        # pending outbound record when an earlier accepted response was lost.
-        if may_have_retried:
+        # A terminal failure says nothing about earlier attempts, unless this
+        # was the only one. With retries allowed, retain uncertainty instead of
+        # discarding the pending outbound record when an earlier accepted
+        # response was lost; a first attempt refused is not applied, as with
+        # one attempt configured.
+        if may_have_retried and not _single_attempt(exc):
             return OutcomeUnknown(public)
         if isinstance(exc, (EndpointConnectionError, ConnectTimeoutError,
                             NoCredentialsError, PartialCredentialsError,
