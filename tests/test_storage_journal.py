@@ -148,13 +148,14 @@ class TestStartup:
         )
         with caplog.at_level(logging.WARNING, logger="storage_journal"):
             await backend.startup_check()
-        # The flag says a device rebuilt the remote. The peer neither rebuilds
-        # nor replays everything again on it; the warning must not say so.
+        # The flag marks the remote locked, before any replacement. The peer
+        # neither rebuilds nor replays everything again on it; the warning
+        # must not say so.
         assert any(
             record.name == "storage_journal"
             and record.levelno == logging.WARNING
             and "locked: true (advisory)" in record.message
-            and "remote rebuilt" in record.message
+            and "the remote is marked locked" in record.message
             and "keeps its local state and replays journal files as usual" in record.message
             for record in caplog.records
         )
