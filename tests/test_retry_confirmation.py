@@ -11,7 +11,7 @@ from botocore.awsrequest import AWSResponse
 from botocore.exceptions import ConnectionClosedError
 
 from object_storage import Boto3ObjectStorage
-from storage_base import OutcomeUnknown, StorageUnavailable
+from storage_base import OutcomeUnknown, StorageError, StorageUnavailable
 from tests.test_object_storage import make_cfg
 from tests.test_journal_security import backend
 
@@ -73,6 +73,33 @@ async def test_lost_conditional_response_one_publication(tmp_path, monkeypatch, 
         assert len(accepted) == 1
         assert calls == [accepted[0], accepted[0]]
         assert len([key for key in storage._objects if key in accepted]) == (0 if mode == 'absent' else 1)
+    finally:
+        await peer.close()
+        sdk._client.close()
+        sdk._write_client.close()
+
+
+async def test_a_refused_first_attempt_leaves_no_pending_record(tmp_path, monkeypatch):
+    """A 403 on the only attempt is not applied: no recovery record waits for a key
+    that was never created. The response goes through the SDK's own parser."""
+    peer, storage = await backend(tmp_path)
+    sdk = Boto3ObjectStorage(make_cfg(max_attempts=4, prefix=''))
+
+    class Raw(BytesIO):
+        def stream(self, amt=None, decode_content=False):
+            yield self.read()
+
+    def send(request):
+        body = b'<Error><Code>AccessDenied</Code><Message>denied</Message></Error>'
+        return AWSResponse(request.url, 403, {'content-length': str(len(body))}, Raw(body))
+
+    monkeypatch.setattr(sdk._client._endpoint.http_session, 'send', send)
+    storage.put_if_absent = sdk.put_if_absent
+    try:
+        with pytest.raises(StorageError) as caught:
+            await peer.write_note('refused.md', 'payload', create=True)
+        assert type(caught.value).__name__ == 'MutationNotApplied'
+        assert peer._store.outbound_journals() == []
     finally:
         await peer.close()
         sdk._client.close()
