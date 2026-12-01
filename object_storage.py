@@ -156,7 +156,7 @@ def _retry_decision(budget: float):
                 return False
         context = request_dict.get("context") if isinstance(request_dict, dict) else None
         started = context.get(_STARTED) if isinstance(context, dict) else None
-        if type(started) is not float and type(started) is not int:
+        if not isinstance(started, float):
             return False
         if _clock() - started > budget:
             return False

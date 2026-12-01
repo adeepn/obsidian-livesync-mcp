@@ -337,3 +337,36 @@ def test_only_a_quick_failure_is_repeated(attempt_seconds, sends, monkeypatch):
     with pytest.raises(StorageUnavailable):
         storage.get('k')
     assert len(calls) == sends
+
+
+def test_the_budget_is_the_configured_connect_timeout_and_starts_with_each_call(monkeypatch):
+    """The gate reads S3_CONNECT_TIMEOUT_SECONDS, and measures each call from its own start.
+
+    A timestamp kept per client instead of per call would make every later
+    call look old and leave it without a repeat.
+    """
+    import object_storage
+    from botocore.exceptions import ConnectionClosedError
+    from object_storage import Boto3ObjectStorage
+    from storage_base import StorageUnavailable
+    storage = Boto3ObjectStorage(replace(make_cfg(), connect_timeout_seconds=0.05))
+    clock = [0.0]
+    monkeypatch.setattr(object_storage, '_clock', lambda: clock[0])
+    attempt = [0.01]
+    calls = []
+    def send(request):
+        calls.append(request)
+        clock[0] += attempt[0]
+        raise ConnectionClosedError(endpoint_url='http://synthetic.invalid')
+    monkeypatch.setattr('botocore.endpoint.time.sleep', lambda seconds: None)
+    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
+    def sends_of_one_call():
+        calls.clear()
+        with pytest.raises(StorageUnavailable):
+            storage.get('k')
+        return len(calls)
+    assert sends_of_one_call() == 4
+    clock[0] += 60.0  # a later call, a minute after the first
+    assert sends_of_one_call() == 4
+    attempt[0] = 0.1  # slower than the configured budget
+    assert sends_of_one_call() == 1
