@@ -126,16 +126,20 @@ async def test_real_s3_signed_headers(minio):
         assert request.headers.get('X-Parity-Probe') == b'f4-public'
         assert 'Authorization' in request.headers
         seen.append(request.method)
-    adapter._client.meta.events.register_last('before-send.s3', capture)
+    # Unconditional puts use the one-attempt client: capture on both.
+    clients = {adapter._client, adapter._write_client}
+    for client in clients:
+        client.meta.events.register_last('before-send.s3', capture)
     try:
-        assert adapter._client.meta.config.s3['addressing_style'] == 'path'
+        assert all(client.meta.config.s3['addressing_style'] == 'path' for client in clients)
         adapter.put('f4-header-probe', b'public probe')
         assert adapter.get('f4-header-probe') == b'public probe'
         assert adapter.exists('f4-header-probe')
         adapter.list()
         assert {'PUT', 'GET', 'HEAD'} <= set(seen)
     finally:
-        adapter._client.close()
+        for client in clients:
+            client.close()
 
 
 @pytest.mark.parametrize('mib', [40, 100])

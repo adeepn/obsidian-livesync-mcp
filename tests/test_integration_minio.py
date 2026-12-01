@@ -130,7 +130,9 @@ async def minio(tmp_path):
 
     async def peer(name):
         adapter = Boto3ObjectStorage(cfg)
-        adapter._client.meta.events.register("before-call.s3.*", forbid_delete)
+        # Unconditional puts use the one-attempt client: guard both.
+        for client in {adapter._client, adapter._write_client}:
+            client.meta.events.register("before-call.s3.*", forbid_delete)
         spy = StorageSpy(adapter)
         backend = JournalBackend(spy, tmp_path / name)
         peers.append((backend, spy))
@@ -144,7 +146,8 @@ async def minio(tmp_path):
         try:
             for backend, spy in peers:
                 await backend.close()
-                spy.adapter._client.close()
+                for client in {spy.adapter._client, spy.adapter._write_client}:
+                    client.close()
             wipe()
         finally:
             admin.close()
