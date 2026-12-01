@@ -51,8 +51,9 @@ def test_transport_config_and_constructed_clients(monkeypatch):
     configs = []
     class Events:
         @staticmethod
-        def register_first(*args, **kwargs):
+        def register(*args, **kwargs):
             pass
+        register_first = register_last = register
     class Meta:
         events = Events()
     class Client:
@@ -308,3 +309,31 @@ def test_the_attempt_on_a_transport_failure_decides_the_outcome(monkeypatch):
         with pytest.raises(OutcomeUnknown):
             storage.put_if_absent('k', b'data')
         assert len(calls) == sends
+
+
+@pytest.mark.parametrize('attempt_seconds, sends', [(0.01, 4), (6, 1), (5, 2)])
+def test_only_a_quick_failure_is_repeated(attempt_seconds, sends, monkeypatch):
+    """A failure is repeated while the call has run for less than the connect timeout.
+
+    A store that answers slowly and then drops the connection is not asked
+    again: the server serves nothing else while the call waits, and its wait
+    must not be repeated. The clock is replaced; each attempt costs its seconds.
+    """
+    import object_storage
+    from botocore.exceptions import ConnectionClosedError
+    from object_storage import Boto3ObjectStorage
+    from storage_base import StorageUnavailable
+    storage = Boto3ObjectStorage(load_config(S3_ENV).s3)
+    assert storage._client.meta.config.connect_timeout == 5
+    clock = [0.0]
+    monkeypatch.setattr(object_storage, '_clock', lambda: clock[0])
+    calls = []
+    def send(request):
+        calls.append(request)
+        clock[0] += attempt_seconds
+        raise ConnectionClosedError(endpoint_url='http://synthetic.invalid')
+    monkeypatch.setattr('botocore.endpoint.time.sleep', lambda seconds: None)
+    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
+    with pytest.raises(StorageUnavailable):
+        storage.get('k')
+    assert len(calls) == sends

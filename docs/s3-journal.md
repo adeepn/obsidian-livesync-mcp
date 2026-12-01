@@ -152,9 +152,10 @@ finite seconds; raise and restart for slow healthy storage. S3_MAX_ATTEMPTS=4
 accepts a positive integer and includes the initial attempt; it is the count
 upstream `MinioStorageAdapter.ts:70-80` configures. S3_MAX_ATTEMPTS=1 restores
 a single attempt on list/get/exists and conditional put_if_absent. The count
-applies to failures that return: a connection the store refuses, closes or
-resets, a response it asks to repeat. A timeout is not repeated with any
-count; upstream repeats a timed-out call, which is a difference.
+applies to quick failures: a connection the store refuses, closes or resets,
+a response it asks to repeat, each returned within S3_CONNECT_TIMEOUT_SECONDS
+of the call's beginning. A timeout, or a failure that returns later, is not
+repeated with any count; upstream repeats both, which is a difference.
 
 | Call | SDK attempt policy | Lost-response consequence |
 | --- | --- | --- |
@@ -179,12 +180,14 @@ clients.
 An S3 call runs on the server's event loop: while it waits, no other request
 is served. The timeouts bound one attempt, not the whole call: 5 s to
 connect and 30 s of silence between two reads of a response, with the
-lookup of the endpoint and each of its addresses outside that count. A
-timeout exception ends the call whatever the count. Any other failure is
-repeated up to the count with the SDK's backoff: under half a second for
-transport failures, up to 7 s for throttling responses and up to 5 s more per
-retry when the store sends x-amz-retry-after. A store that fails only after a
-long wait has that wait repeated up to the count.
+lookup of the endpoint and each of its addresses outside that count. Only a
+quick failure is repeated, one that returned within S3_CONNECT_TIMEOUT_SECONDS
+of the call's beginning, the time allowed to make one connection. A timeout
+exception, or a failure that returned later, ends the call whatever the
+count: a repeat adds one attempt that began early, and a slow store never
+has its wait repeated. Each repeat waits the SDK's backoff: under half a
+second for transport failures, up to 7 s for throttling responses and up to
+5 s more per retry when the store sends x-amz-retry-after.
 
 An unsupported-conditional response after a lost-response retry is also outcome
 unknown; it cannot safely select the exists+put fallback. A first-attempt

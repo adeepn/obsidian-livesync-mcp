@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from diagnostic_hygiene import PublicDiagnostic, cause_name
 import logging
+import time
 from contextlib import closing
 from typing import Protocol, runtime_checkable
 
@@ -98,9 +99,12 @@ def _is_missing(exc: ClientError) -> bool:
     return status == 404
 
 
-# Set on a transport exception by :func:`_retry_decision`: the number of the
-# attempt that raised it, the first being 1.
+# Set on a transport exception by the retry decision: the number of the attempt
+# that raised it, the first being 1. Set in the request context before the first
+# attempt is sent: when the call began.
 _ATTEMPT = "_livesync_attempt"
+_STARTED = "_livesync_started"
+_clock = time.monotonic
 
 
 def _single_attempt(exc: Exception) -> bool:
@@ -122,20 +126,42 @@ def _single_attempt(exc: Exception) -> bool:
     return False
 
 
-def _retry_decision(response=None, caught_exception=None, attempts=None, **_kwargs):
-    """Answer the SDK's needs-retry event before its own handler does.
+def _stamp_start(request, **_kwargs):
+    """Record when the call began, before its first attempt is sent.
 
-    A transport exception gets the number of its attempt. A timeout is not
-    repeated: the call has already waited its whole budget, and the server
-    serves nothing else while an S3 call waits. Every other failure is left to
-    the SDK.
+    The request context is one dictionary for every attempt of a call.
     """
-    if caught_exception is None:
+    context = getattr(request, "context", None)
+    if isinstance(context, dict):
+        context.setdefault(_STARTED, _clock())
+
+
+def _retry_decision(budget: float):
+    """Build the handler that answers the SDK's needs-retry event before its own.
+
+    Only a quick failure is repeated, one that returned within ``budget``
+    seconds of the call's beginning: the time allowed to make one connection is
+    the measure of a failure a second attempt can settle. A timeout, or a
+    failure that returned later, ends the call whatever the attempt count. The
+    server serves nothing else while an S3 call waits, and a slow store must
+    not have its wait repeated.
+
+    A transport exception also gets the number of its attempt. A failure whose
+    age cannot be read is not repeated.
+    """
+    def decide(response=None, caught_exception=None, attempts=None, request_dict=None, **_kwargs):
+        if caught_exception is not None:
+            setattr(caught_exception, _ATTEMPT, attempts)
+            if isinstance(caught_exception, (ConnectTimeoutError, ReadTimeoutError)):
+                return False
+        context = request_dict.get("context") if isinstance(request_dict, dict) else None
+        started = context.get(_STARTED) if isinstance(context, dict) else None
+        if type(started) is not float and type(started) is not int:
+            return False
+        if _clock() - started > budget:
+            return False
         return None
-    setattr(caught_exception, _ATTEMPT, attempts)
-    if isinstance(caught_exception, (ConnectTimeoutError, ReadTimeoutError)):
-        return False
-    return None
+    return decide
 
 
 class Boto3ObjectStorage:
@@ -147,8 +173,9 @@ class Boto3ObjectStorage:
     Connect/read defaults are 5/30 seconds, configurable via S3Config. Reads
     and conditional creates use the configured attempt count (the device's
     four by default); unconditional writes always use one attempt to expose
-    ambiguous outcomes. A call runs on the caller's thread until it returns,
-    and a timed-out call is not repeated.
+    ambiguous outcomes. A call runs on the caller's thread until it returns;
+    a call that times out, or whose failure returns later than the connect
+    timeout, is not repeated.
 
     Keys are prefix-relative: the adapter prepends ``cfg.prefix`` on the
     wire and strips it from listing results. Failures other than a
@@ -204,7 +231,9 @@ class Boto3ObjectStorage:
             )}
             self._write_client = boto3.client("s3", **write_kwargs)
         for client in {self._client, self._write_client}:
-            client.meta.events.register_first("needs-retry.s3", _retry_decision)
+            client.meta.events.register("before-send.s3", _stamp_start)
+            client.meta.events.register_first(
+                "needs-retry.s3", _retry_decision(cfg.connect_timeout_seconds))
         self.custom_headers_count = len(cfg.custom_headers)
         if cfg.custom_headers:
             from diagnostic_hygiene import silence_transport_logging
