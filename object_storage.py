@@ -34,7 +34,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import (
     BotoCoreError, ClientError, EndpointConnectionError, ConnectTimeoutError,
-    NoCredentialsError, PartialCredentialsError, ParamValidationError,
+    NoCredentialsError, PartialCredentialsError, ParamValidationError, ReadTimeoutError,
 )
 
 from config import S3Config, validate_transport_headers
@@ -98,20 +98,44 @@ def _is_missing(exc: ClientError) -> bool:
     return status == 404
 
 
+# Set on a transport exception by :func:`_retry_decision`: the number of the
+# attempt that raised it, the first being 1.
+_ATTEMPT = "_livesync_attempt"
+
+
 def _single_attempt(exc: Exception) -> bool:
     """Whether the failure of a client call means that one request was sent.
 
-    The SDK records on every parsed response how many retries preceded it, and
-    it raises a credential or parameter error before it sends anything. Any
+    The SDK records on every parsed response how many retries preceded it, the
+    retry decision records the attempt on a transport exception, and a
+    credential or parameter error is raised before it sends anything. Any
     other exception may be the last of several attempts.
     """
     if isinstance(exc, (NoCredentialsError, PartialCredentialsError, ParamValidationError)):
+        return True
+    if getattr(exc, _ATTEMPT, None) == 1:
         return True
     if isinstance(exc, ClientError):
         retries = exc.response.get("ResponseMetadata", {}).get("RetryAttempts")
         if type(retries) is int:
             return retries == 0
     return False
+
+
+def _retry_decision(response=None, caught_exception=None, attempts=None, **_kwargs):
+    """Answer the SDK's needs-retry event before its own handler does.
+
+    A transport exception gets the number of its attempt. A timeout is not
+    repeated: the call has already waited its whole budget, and the server
+    serves nothing else while an S3 call waits. Every other failure is left to
+    the SDK.
+    """
+    if caught_exception is None:
+        return None
+    setattr(caught_exception, _ATTEMPT, attempts)
+    if isinstance(caught_exception, (ConnectTimeoutError, ReadTimeoutError)):
+        return False
+    return None
 
 
 class Boto3ObjectStorage:
@@ -123,7 +147,8 @@ class Boto3ObjectStorage:
     Connect/read defaults are 5/30 seconds, configurable via S3Config. Reads
     and conditional creates use the configured attempt count (the device's
     four by default); unconditional writes always use one attempt to expose
-    ambiguous outcomes. A call runs on the caller's thread until it returns.
+    ambiguous outcomes. A call runs on the caller's thread until it returns,
+    and a timed-out call is not repeated.
 
     Keys are prefix-relative: the adapter prepends ``cfg.prefix`` on the
     wire and strips it from listing results. Failures other than a
@@ -178,6 +203,8 @@ class Boto3ObjectStorage:
                 s3=client_config.s3,
             )}
             self._write_client = boto3.client("s3", **write_kwargs)
+        for client in {self._client, self._write_client}:
+            client.meta.events.register_first("needs-retry.s3", _retry_decision)
         self.custom_headers_count = len(cfg.custom_headers)
         if cfg.custom_headers:
             from diagnostic_hygiene import silence_transport_logging

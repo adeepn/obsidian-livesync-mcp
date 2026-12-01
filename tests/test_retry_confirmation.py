@@ -8,7 +8,7 @@ from urllib.parse import urlsplit, unquote
 
 import pytest
 from botocore.awsrequest import AWSResponse
-from botocore.exceptions import ReadTimeoutError
+from botocore.exceptions import ConnectionClosedError
 
 from object_storage import Boto3ObjectStorage
 from storage_base import OutcomeUnknown, StorageUnavailable
@@ -45,7 +45,7 @@ async def test_lost_conditional_response_one_publication(tmp_path, monkeypatch, 
             compressor = zlib.compressobj(0, zlib.DEFLATED, -15)
             storage._objects[key] = compressor.compress(zlib.decompress(body, -15)) + compressor.flush()
             assert storage._objects[key] != body
-        raise ReadTimeoutError(endpoint_url='http://synthetic.invalid')
+        raise ConnectionClosedError(endpoint_url='http://synthetic.invalid')
 
     monkeypatch.setattr(sdk._client._endpoint.http_session, 'send', send)
     monkeypatch.setattr('botocore.endpoint.time.sleep', lambda _: None)

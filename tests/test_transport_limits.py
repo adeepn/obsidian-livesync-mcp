@@ -49,9 +49,17 @@ def test_transport_config_and_constructed_clients(monkeypatch):
     s3 = load_config({**S3_ENV, 'S3_CONNECT_TIMEOUT_SECONDS': '12',
                       'S3_READ_TIMEOUT_SECONDS': '48.5', 'S3_MAX_ATTEMPTS': '4'})
     configs = []
+    class Events:
+        @staticmethod
+        def register_first(*args, **kwargs):
+            pass
+    class Meta:
+        events = Events()
+    class Client:
+        meta = Meta()
     def client(*args, **kwargs):
         configs.append(kwargs['config'])
-        return object()
+        return Client()
     monkeypatch.setattr('boto3.client', client)
     Boto3ObjectStorage(s3.s3)
     assert (configs[0].connect_timeout, configs[0].read_timeout) == (12, 48.5)
@@ -74,15 +82,18 @@ def test_selection_exchange_uses_instance_deadline():
 
 @pytest.mark.parametrize('operation', ('get', 'list', 'exists', 'put_if_absent', 'put'))
 def test_dropped_response_retry_policy(operation, monkeypatch):
-    """Exercise actual SDK retries after a server accepts but response is lost.
+    """Exercise actual SDK retries after a server accepts and the connection closes.
 
     Conditional repetition becomes 412; fallback PUT must remain ambiguous.
+    A read timeout is the other way to lose a response; it is not repeated
+    (test_a_timed_out_call_is_not_repeated) and stays the PUT case here for
+    its withheld-cause check.
     Journal fallback consumer: storage_journal.py:_publish_mutation; upstream
     unconditional upload MinioStorageAdapter.ts:132-145 has no such protection.
     """
     from io import BytesIO
     from botocore.awsrequest import AWSResponse
-    from botocore.exceptions import ReadTimeoutError
+    from botocore.exceptions import ConnectionClosedError, ReadTimeoutError
     from object_storage import Boto3ObjectStorage
     from storage_base import OutcomeUnknown
     storage = Boto3ObjectStorage(make_cfg(max_attempts=4, custom_headers=(('X-F6-Test', 'synthetic'),)))
@@ -94,7 +105,9 @@ def test_dropped_response_retry_policy(operation, monkeypatch):
         calls.append(request)
         assert request.headers['X-F6-Test'] == b'synthetic'
         if len(calls) == 1:
-            raise ReadTimeoutError(endpoint_url='http://synthetic.invalid', error='private-marker')
+            if operation == 'put':
+                raise ReadTimeoutError(endpoint_url='http://synthetic.invalid', error='private-marker')
+            raise ConnectionClosedError(endpoint_url='http://synthetic.invalid')
         if operation == 'put_if_absent':
             return AWSResponse(request.url, 412, {}, Raw(b'<Error><Code>PreconditionFailed</Code></Error>'))
         body = (b'<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>'
@@ -168,7 +181,7 @@ def test_selection_timeout_remedy_names_override():
 
 
 def test_conditional_retry_keeps_prior_uncertainty(monkeypatch):
-    from botocore.exceptions import ReadTimeoutError, EndpointConnectionError
+    from botocore.exceptions import ConnectionClosedError, EndpointConnectionError
     from object_storage import Boto3ObjectStorage
     from storage_base import OutcomeUnknown
     storage = Boto3ObjectStorage(make_cfg(max_attempts=3))
@@ -176,8 +189,9 @@ def test_conditional_retry_keeps_prior_uncertainty(monkeypatch):
     def send(request):
         calls.append(request)
         if len(calls) == 1:
-            # Server accepted creation, but the response never reached the SDK.
-            raise ReadTimeoutError(endpoint_url='http://synthetic.invalid')
+            # Server accepted creation, but the connection closed before the
+            # response reached the SDK.
+            raise ConnectionClosedError(endpoint_url='http://synthetic.invalid')
         raise EndpointConnectionError(endpoint_url='http://synthetic.invalid')
     monkeypatch.setattr('botocore.endpoint.time.sleep', lambda seconds: None)
     monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
@@ -189,7 +203,7 @@ def test_conditional_retry_keeps_prior_uncertainty(monkeypatch):
 def test_retried_unsupported_conditional_keeps_uncertainty(monkeypatch):
     from io import BytesIO
     from botocore.awsrequest import AWSResponse
-    from botocore.exceptions import ReadTimeoutError
+    from botocore.exceptions import ConnectionClosedError
     from object_storage import Boto3ObjectStorage
     from storage_base import OutcomeUnknown
     storage = Boto3ObjectStorage(make_cfg(max_attempts=3))
@@ -200,7 +214,7 @@ def test_retried_unsupported_conditional_keeps_uncertainty(monkeypatch):
     def send(request):
         calls.append(request)
         if len(calls) == 1:
-            raise ReadTimeoutError(endpoint_url='http://synthetic.invalid')
+            raise ConnectionClosedError(endpoint_url='http://synthetic.invalid')
         return AWSResponse(request.url, 501, {}, Raw(b'<Error><Code>NotImplemented</Code></Error>'))
     monkeypatch.setattr('botocore.endpoint.time.sleep', lambda seconds: None)
     monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
@@ -240,3 +254,57 @@ def test_write_client_keeps_the_addressing_style(monkeypatch):
     assert storage.get('k') == b'data'
     assert [urlsplit(request.url).hostname for request in seen] == [
         'test-bucket.objects.example', 'test-bucket.objects.example']
+
+
+@pytest.mark.parametrize('timeout', ('connect', 'read'))
+@pytest.mark.parametrize('operation', ('get', 'list', 'exists', 'put_if_absent', 'put'))
+def test_a_timed_out_call_is_not_repeated(operation, timeout, monkeypatch):
+    """A timeout spends the call's whole budget while the server serves nothing else.
+
+    The SDK repeats other transport failures; after either timeout it is told
+    not to, and the call fails on its first attempt.
+    """
+    from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+    from object_storage import Boto3ObjectStorage
+    from storage_base import MutationNotApplied, OutcomeUnknown, StorageUnavailable
+    storage = Boto3ObjectStorage(make_cfg(max_attempts=4))
+    error = (ConnectTimeoutError if timeout == 'connect' else ReadTimeoutError)(
+        endpoint_url='http://synthetic.invalid')
+    calls = []
+    def send(request):
+        calls.append(request)
+        raise error
+    monkeypatch.setattr('botocore.endpoint.time.sleep', lambda seconds: None)
+    for client in (storage._client, storage._write_client):
+        monkeypatch.setattr(client._endpoint.http_session, 'send', send)
+    call = {'get': lambda: storage.get('k'), 'list': storage.list,
+            'exists': lambda: storage.exists('k'),
+            'put_if_absent': lambda: storage.put_if_absent('k', b'data'),
+            'put': lambda: storage.put('k', b'data')}[operation]
+    expected = StorageUnavailable
+    if operation in ('put_if_absent', 'put'):
+        # Nothing was sent after a connect timeout; a read timeout loses the
+        # answer to a request that was sent.
+        expected = MutationNotApplied if timeout == 'connect' else OutcomeUnknown
+    with pytest.raises(expected):
+        call()
+    assert len(calls) == 1
+
+
+def test_the_attempt_on_a_transport_failure_decides_the_outcome(monkeypatch):
+    """Through the real retry path: the last of several failures stays unknown, the only one is exact."""
+    from botocore.exceptions import EndpointConnectionError, ReadTimeoutError
+    from object_storage import Boto3ObjectStorage
+    from storage_base import OutcomeUnknown
+    storage = Boto3ObjectStorage(make_cfg())
+    cases = [(EndpointConnectionError, 4), (ReadTimeoutError, 1)]
+    for failure, sends in cases:
+        calls = []
+        def send(request, failure=failure):
+            calls.append(request)
+            raise failure(endpoint_url='http://synthetic.invalid')
+        monkeypatch.setattr('botocore.endpoint.time.sleep', lambda seconds: None)
+        monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
+        with pytest.raises(OutcomeUnknown):
+            storage.put_if_absent('k', b'data')
+        assert len(calls) == sends
