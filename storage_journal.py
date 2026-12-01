@@ -288,7 +288,7 @@ class JournalBackend(TextAccessPolicy, DeviceSelection):
                                      else self.sync_max_size_mb_override)
         else:
             if milestone.get("locked") is True:
-                logger.warning('vault milestone has advisory locked: true flag; remote marked as rebuilt; peer performs full replay')
+                logger.warning('vault milestone has locked: true (advisory): the remote is marked locked; the peer keeps its local state and replays journal files as usual')
             try:
                 self.resolve_selection_settings(milestone)
                 policies = resolve_writer_policy(milestone, size_override=self.sync_max_size_mb_override,

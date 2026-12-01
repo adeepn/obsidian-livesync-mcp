@@ -208,14 +208,30 @@ async def test_every_mutating_tool_reports_exact_retry_class(backend, monkeypatc
         assert 'blind retry can duplicate' not in result
 
 
-@pytest.mark.parametrize('method', ['put', 'put_if_absent'])
-@pytest.mark.parametrize('failure', ['connect', 'read', 'reset', 400, 403, 404, 409, 500])
-def test_s3_put_classifies_refusal_before_send_and_unknown(method, failure, monkeypatch):
+_STATUSES = (400, 403, 404, 409, 500)
+# (method, failure, retries the SDK records on the response; None for a transport exception,
+# which carries none). The unconditional put is never repeated, so it records no retry.
+_PUT_FAILURES = ([('put', f, None) for f in ('connect', 'read', 'reset')]
+                 + [('put', s, 0) for s in _STATUSES]
+                 + [('put_if_absent', f, None) for f in ('connect', 'read', 'reset')]
+                 + [('put_if_absent', s, r) for s in _STATUSES for r in (0, 1)])
+
+
+@pytest.mark.parametrize('attempts', [1, 4])
+@pytest.mark.parametrize('method, failure, retried', _PUT_FAILURES)
+def test_s3_put_classifies_one_failed_call(method, failure, retried, attempts, monkeypatch):
+    """The outcome of a client call that ends in the given failure.
+
+    With more than one attempt allowed, a conditional create whose failure does not prove
+    that nothing earlier was accepted stays outcome unknown: a transport exception, or a
+    response that follows a retry. A response with no retry before it is classified as
+    with one attempt configured.
+    """
     from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError, ConnectionClosedError
     from object_storage import Boto3ObjectStorage
     from tests.test_object_storage import make_cfg
     from storage_base import StorageError
-    storage = Boto3ObjectStorage(make_cfg())
+    storage = Boto3ObjectStorage(make_cfg(max_attempts=attempts))
     if failure == 'connect':
         error = EndpointConnectionError(endpoint_url='http://test.invalid')
     elif failure == 'read':
@@ -223,13 +239,18 @@ def test_s3_put_classifies_refusal_before_send_and_unknown(method, failure, monk
     elif failure == 'reset':
         error = ConnectionClosedError(endpoint_url='http://test.invalid')
     else:
-        error = ClientError({'Error': {'Code': str(failure)}, 'ResponseMetadata': {'HTTPStatusCode': failure}}, 'PutObject')
+        error = ClientError({'Error': {'Code': str(failure)},
+                             'ResponseMetadata': {'HTTPStatusCode': failure, 'RetryAttempts': retried}},
+                            'PutObject')
     def fail(**kwargs):
         raise error
-    monkeypatch.setattr(storage._client, 'put_object', fail)
+    # With more than one attempt configured the unconditional put has its own client.
+    for client in {storage._client, storage._write_client}:
+        monkeypatch.setattr(client, 'put_object', fail)
     with pytest.raises(StorageError) as caught:
         getattr(storage, method)('1-docs.jsonl.gz', b'payload')
     unknown = failure in ('read', 'reset', 500)
+    unknown = unknown or (method == 'put_if_absent' and attempts > 1 and retried != 0)
     assert (type(caught.value).__name__ == 'OutcomeUnknown') == unknown
 
 

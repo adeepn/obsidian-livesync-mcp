@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from diagnostic_hygiene import PublicDiagnostic, cause_name
 import logging
+import time
 from contextlib import closing
 from typing import Protocol, runtime_checkable
 
@@ -34,7 +35,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import (
     BotoCoreError, ClientError, EndpointConnectionError, ConnectTimeoutError,
-    NoCredentialsError, PartialCredentialsError, ParamValidationError,
+    NoCredentialsError, PartialCredentialsError, ParamValidationError, ReadTimeoutError,
 )
 
 from config import S3Config, validate_transport_headers
@@ -98,6 +99,71 @@ def _is_missing(exc: ClientError) -> bool:
     return status == 404
 
 
+# Set on a transport exception by the retry decision: the number of the attempt
+# that raised it, the first being 1. Set in the request context before the first
+# attempt is sent: when the call began.
+_ATTEMPT = "_livesync_attempt"
+_STARTED = "_livesync_started"
+_clock = time.monotonic
+
+
+def _single_attempt(exc: Exception) -> bool:
+    """Whether the failure of a client call means that one request was sent.
+
+    The SDK records on every parsed response how many retries preceded it, the
+    retry decision records the attempt on a transport exception, and a
+    credential or parameter error is raised before it sends anything. Any
+    other exception may be the last of several attempts.
+    """
+    if isinstance(exc, (NoCredentialsError, PartialCredentialsError, ParamValidationError)):
+        return True
+    if getattr(exc, _ATTEMPT, None) == 1:
+        return True
+    if isinstance(exc, ClientError):
+        retries = exc.response.get("ResponseMetadata", {}).get("RetryAttempts")
+        if type(retries) is int:
+            return retries == 0
+    return False
+
+
+def _stamp_start(request, **_kwargs):
+    """Record when the call began, before its first attempt is sent.
+
+    The request context is one dictionary for every attempt of a call.
+    """
+    context = getattr(request, "context", None)
+    if isinstance(context, dict):
+        context.setdefault(_STARTED, _clock())
+
+
+def _retry_decision(budget: float):
+    """Build the handler that answers the SDK's needs-retry event before its own.
+
+    Only a quick failure is repeated, one that returned within ``budget``
+    seconds of the call's beginning: the time allowed to make one connection is
+    the measure of a failure a second attempt can settle. A timeout, or a
+    failure that returned later, ends the call whatever the attempt count. The
+    server serves nothing else while an S3 call waits, and a slow store must
+    not have its wait repeated.
+
+    A transport exception also gets the number of its attempt. A failure whose
+    age cannot be read is not repeated.
+    """
+    def decide(response=None, caught_exception=None, attempts=None, request_dict=None, **_kwargs):
+        if caught_exception is not None:
+            setattr(caught_exception, _ATTEMPT, attempts)
+            if isinstance(caught_exception, (ConnectTimeoutError, ReadTimeoutError)):
+                return False
+        context = request_dict.get("context") if isinstance(request_dict, dict) else None
+        started = context.get(_STARTED) if isinstance(context, dict) else None
+        if not isinstance(started, float):
+            return False
+        if _clock() - started > budget:
+            return False
+        return None
+    return decide
+
+
 class Boto3ObjectStorage:
     """boto3 implementation of :class:`JournalObjectStorage`.
 
@@ -105,8 +171,11 @@ class Boto3ObjectStorage:
     virtual-host addressing (path by default). AWS proper with an empty
     endpoint keeps boto3's default addressing and needs ``region`` in the URI.
     Connect/read defaults are 5/30 seconds, configurable via S3Config. Reads
-    and conditional creates use the configured attempt count (default one);
-    unconditional writes always use one attempt to expose ambiguous outcomes.
+    and conditional creates use the configured attempt count (the device's
+    four by default); unconditional writes always use one attempt to expose
+    ambiguous outcomes. A call runs on the caller's thread until it returns;
+    a call that times out, or whose failure returns later than the connect
+    timeout, is not repeated.
 
     Keys are prefix-relative: the adapter prepends ``cfg.prefix`` on the
     wire and strips it from listing results. Failures other than a
@@ -151,9 +220,20 @@ class Boto3ObjectStorage:
         self._conditional_retries = cfg.max_attempts > 1
         self._write_client = self._client
         if cfg.max_attempts != 1:
-            write_kwargs = {**client_kwargs, "config": client_config.merge(
-                Config(retries={"total_max_attempts": 1}))}
+            # Built field by field: Config.merge rebuilds from constructor
+            # arguments and drops the addressing style assigned above, which
+            # sent unconditional writes path-style whatever the config says.
+            write_kwargs = {**client_kwargs, "config": Config(
+                connect_timeout=cfg.connect_timeout_seconds,
+                read_timeout=cfg.read_timeout_seconds,
+                retries={"total_max_attempts": 1},
+                s3=client_config.s3,
+            )}
             self._write_client = boto3.client("s3", **write_kwargs)
+        for client in {self._client, self._write_client}:
+            client.meta.events.register("before-send.s3", _stamp_start)
+            client.meta.events.register_first(
+                "needs-retry.s3", _retry_decision(cfg.connect_timeout_seconds))
         self.custom_headers_count = len(cfg.custom_headers)
         if cfg.custom_headers:
             from diagnostic_hygiene import silence_transport_logging
@@ -213,10 +293,12 @@ class Boto3ObjectStorage:
 
     def _put_failure(self, key: str, exc: Exception, *, may_have_retried=False) -> StorageError:
         public = self._unavailable("PUT", key, exc).diagnostic
-        # A terminal pre-dispatch error says nothing about earlier attempts.
-        # With retries enabled, retain uncertainty instead of discarding the
-        # pending outbound record when an earlier accepted response was lost.
-        if may_have_retried:
+        # A terminal failure says nothing about earlier attempts, unless this
+        # was the only one. With retries allowed, retain uncertainty instead of
+        # discarding the pending outbound record when an earlier accepted
+        # response was lost; a first attempt refused is not applied, as with
+        # one attempt configured.
+        if may_have_retried and not _single_attempt(exc):
             return OutcomeUnknown(public)
         if isinstance(exc, (EndpointConnectionError, ConnectTimeoutError,
                             NoCredentialsError, PartialCredentialsError,

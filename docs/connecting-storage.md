@@ -287,9 +287,10 @@ COUCHDB_CONNECT_TIMEOUT_SECONDS (5) controls connection establishment;
 COUCHDB_IO_TIMEOUT_SECONDS (30) controls read, write and pool waits.
 S3_CONNECT_TIMEOUT_SECONDS (5) and S3_READ_TIMEOUT_SECONDS (30) control the SDK.
 All accept positive finite seconds. Raise them and restart for a healthy slow
-server. S3_MAX_ATTEMPTS is a positive integer (default 1); see the
-[S3 retry policy](s3-journal.md#transport-policy) before raising it. A timeout
-after mutation dispatch can mean outcome unknown: re-read before retrying.
+server. S3_MAX_ATTEMPTS is a positive integer (default 4, the plugin's count);
+see the [S3 retry policy](s3-journal.md#transport-policy) before changing it.
+A timeout after mutation dispatch can mean outcome unknown: re-read before
+retrying.
 
 Custom headers deliberately differ from the plugin for transport safety:
 Content-Length, Transfer-Encoding, Host, Connection, Keep-Alive, TE, Trailer,

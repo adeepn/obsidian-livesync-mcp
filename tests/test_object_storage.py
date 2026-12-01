@@ -228,7 +228,7 @@ class TestProtocolContract:
 class TestBoto3AdapterConstruction:
     """Offline white-box checks: the client is configured per the task
     brief (endpoint + path-style when an endpoint is set, connect/read
-    timeouts 5/30, retries off, prefix handled by the adapter).
+    timeouts 5/30, the device's four attempts, prefix handled by the adapter).
     """
 
     def test_endpoint_and_path_style_addressing(self):
@@ -242,15 +242,15 @@ class TestBoto3AdapterConstruction:
         # an endpoint retains boto3's default addressing configuration.
         assert not adapter._client.meta.config.s3
 
-    def test_timeouts_and_retries_off(self):
+    def test_timeouts_and_device_attempts(self):
         adapter = Boto3ObjectStorage(make_cfg())
         config = adapter._client.meta.config
         assert config.connect_timeout == 5
         assert config.read_timeout == 30
-        # Retries disabled: exactly one total attempt (the journal write
-        # path performs its own read-back verification); botocore
-        # normalizes the mode alongside the attempt count.
-        assert config.retries.get("total_max_attempts") == 1
+        # MinioStorageAdapter.ts:70-80: four attempts on reads and conditional
+        # creates; the unconditional put has its own one-attempt client.
+        assert config.retries.get("total_max_attempts") == 4
+        assert adapter._write_client.meta.config.retries.get("total_max_attempts") == 1
 
     def test_wire_key_applies_prefix(self):
         assert Boto3ObjectStorage(make_cfg())._wire_key("k") == "testprefix/k"
@@ -271,16 +271,19 @@ class TestBoto3WireOperations:
         from botocore.stub import Stubber
 
         adapter = Boto3ObjectStorage(make_cfg())
-        with Stubber(adapter._client) as stub:
-            yield adapter, stub
+        # Unconditional writes use their own one-attempt client; stub it too,
+        # so no test reaches the configured endpoint.
+        with Stubber(adapter._client) as stub, Stubber(adapter._write_client) as write_stub:
+            yield adapter, stub, write_stub
             stub.assert_no_pending_responses()
+            write_stub.assert_no_pending_responses()
 
     def test_put_get_exists_use_wire_prefix(self, wire):
         import io
 
-        adapter, stub = wire
+        adapter, stub, write_stub = wire
         params = {"Bucket": "test-bucket", "Key": "testprefix/k"}
-        stub.add_response("put_object", {}, {**params, "Body": b"payload"})
+        write_stub.add_response("put_object", {}, {**params, "Body": b"payload"})
         body = io.BytesIO(b"payload")
         stub.add_response("get_object", {"Body": body}, params)
         stub.add_response("head_object", {}, params)
@@ -290,7 +293,7 @@ class TestBoto3WireOperations:
         assert adapter.exists("k") is True
 
     def test_missing_get_and_head(self, wire):
-        adapter, stub = wire
+        adapter, stub, _ = wire
         params = {"Bucket": "test-bucket", "Key": "testprefix/missing"}
         stub.add_client_error("get_object", service_error_code="NoSuchKey",
                               http_status_code=404, expected_params=params)
@@ -300,7 +303,7 @@ class TestBoto3WireOperations:
         assert adapter.exists("missing") is False
 
     def test_list_paginates_with_relative_start_after_and_results(self, wire):
-        adapter, stub = wire
+        adapter, stub, _ = wire
         params = {"Bucket": "test-bucket", "Prefix": "testprefix/"}
         stub.add_response("list_objects_v2", {
             "Contents": [{"Key": "testprefix/b"}],
@@ -313,7 +316,7 @@ class TestBoto3WireOperations:
 
     @pytest.mark.parametrize("limit", [-1, 0])
     def test_list_nonpositive_limit_performs_no_request(self, wire, limit):
-        adapter, _ = wire
+        adapter, _, _ = wire
         with pytest.raises(ValueError, match="limit"):
             adapter.list(limit=limit)
 
@@ -326,7 +329,7 @@ class TestBoto3WireOperations:
             def read(self, *args, **kwargs):
                 raise ReadTimeoutError(endpoint_url="http://example.invalid")
 
-        adapter, stub = wire
+        adapter, stub, _ = wire
         body = FailingBody(b"payload")
         stub.add_response("get_object", {"Body": body}, {
             "Bucket": "test-bucket", "Key": "testprefix/k",
@@ -344,8 +347,8 @@ class TestBoto3WireOperations:
     def test_errors_do_not_expose_credentials_in_logs_or_tracebacks(
         self, wire, caplog, operation, method,
     ):
-        adapter, stub = wire
-        stub.add_client_error(
+        adapter, stub, write_stub = wire
+        (write_stub if operation == "PUT" else stub).add_client_error(
             method, service_error_code="AccessDenied", http_status_code=403,
             service_message="request failed at http://ak:sk@host",
         )

@@ -126,16 +126,20 @@ async def test_real_s3_signed_headers(minio):
         assert request.headers.get('X-Parity-Probe') == b'f4-public'
         assert 'Authorization' in request.headers
         seen.append(request.method)
-    adapter._client.meta.events.register_last('before-send.s3', capture)
+    # Unconditional puts use the one-attempt client: capture on both.
+    clients = {adapter._client, adapter._write_client}
+    for client in clients:
+        client.meta.events.register_last('before-send.s3', capture)
     try:
-        assert adapter._client.meta.config.s3['addressing_style'] == 'path'
+        assert all(client.meta.config.s3['addressing_style'] == 'path' for client in clients)
         adapter.put('f4-header-probe', b'public probe')
         assert adapter.get('f4-header-probe') == b'public probe'
         assert adapter.exists('f4-header-probe')
         adapter.list()
         assert {'PUT', 'GET', 'HEAD'} <= set(seen)
     finally:
-        adapter._client.close()
+        for client in clients:
+            client.close()
 
 
 @pytest.mark.parametrize('mib', [40, 100])
@@ -273,13 +277,15 @@ async def test_real_s3_recovery_cache_identity(minio):
 async def test_real_s3_lost_conditional_acknowledgement(minio, monkeypatch, mode):
     """C:MinioStorageAdapter.ts:70-80,132-145 retries native uploads.
 
-    Drop a real accepted PUT response; let SeaweedFS answer the retry. A
-    separate harness client simulates disappearance/replacement after 412.
-    No oracle is claimed for this peer-only uncertainty safety contract.
+    Close the connection on a real accepted PUT; let SeaweedFS answer the
+    repeat. A separate harness client simulates disappearance/replacement
+    after 412. No oracle is claimed for this peer-only uncertainty safety
+    contract. A read timeout is the other way to lose an answer; the peer
+    does not repeat it, and the next refresh confirms the publication.
     """
     import boto3
     from botocore.config import Config as SDKConfig
-    from botocore.exceptions import ReadTimeoutError
+    from botocore.exceptions import ConnectionClosedError, ReadTimeoutError
     from urllib.parse import unquote, urlsplit
     from config import S3Config
     from object_storage import Boto3ObjectStorage
@@ -309,7 +315,7 @@ async def test_real_s3_lost_conditional_acknowledgement(minio, monkeypatch, mode
         calls.append(key)
         if len(calls) == 1:
             assert response.status_code == 200
-            raise ReadTimeoutError(endpoint_url='http://synthetic.invalid')
+            raise ConnectionClosedError(endpoint_url='http://synthetic.invalid')
         assert response.status_code == 412
         if mode == 'absent':
             admin.delete_object(Bucket=cfg.bucket, Key=key)
@@ -342,3 +348,51 @@ async def test_real_s3_lost_conditional_acknowledgement(minio, monkeypatch, mode
         sdk._client.close()
         sdk._write_client.close()
         admin.close()
+
+
+async def test_real_s3_timeout_after_an_accepted_conditional_put(minio, monkeypatch):
+    """A timed-out call is not repeated.
+
+    A conditional PUT the real store accepted and did not answer is outcome
+    unknown at once; the next refresh confirms the publication from the
+    store, and nothing is uploaded twice.
+    """
+    from urllib.parse import unquote, urlsplit
+    from botocore.exceptions import ReadTimeoutError
+    from config import S3Config
+    from object_storage import Boto3ObjectStorage
+    from storage_base import OutcomeUnknown
+    from tests.test_object_storage import MINIO_ENV
+
+    peer, _, _, _, prefix = minio
+    writer, spy = await peer('timeout-writer')
+    cfg = S3Config(endpoint=MINIO_ENV['MINIO_TEST_ENDPOINT'],
+        access_key=MINIO_ENV['MINIO_TEST_KEY'], secret_key=MINIO_ENV['MINIO_TEST_SECRET'],
+        bucket=MINIO_ENV['MINIO_TEST_BUCKET'], region='us-east-1', prefix=prefix,
+        uri='', max_attempts=4)
+    sdk = Boto3ObjectStorage(cfg)
+    send = sdk._client._endpoint.http_session.send
+    puts = []
+
+    def lose_answer(request):
+        response = send(request)
+        if request.method == 'PUT':
+            assert response.status_code == 200
+            puts.append(unquote(urlsplit(request.url).path))
+            raise ReadTimeoutError(endpoint_url='http://synthetic.invalid')
+        return response
+
+    monkeypatch.setattr(sdk._client._endpoint.http_session, 'send', lose_answer)
+    monkeypatch.setattr(spy, 'put_if_absent', sdk.put_if_absent)
+    try:
+        with pytest.raises(OutcomeUnknown):
+            await writer.write_note('timeout.md', 'synthetic payload', create=True)
+        assert len(puts) == 1
+        assert [record[2] for record in writer._store.outbound_journals()] == [0]
+        await writer.refresh(force=True)
+        assert [record[2] for record in writer._store.outbound_journals()] == [1]
+        assert (await writer.read_note('timeout.md'))['text'] == 'synthetic payload'
+        assert len(puts) == 1
+    finally:
+        sdk._client.close()
+        sdk._write_client.close()

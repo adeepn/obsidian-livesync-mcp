@@ -20,6 +20,13 @@ from tests.couchdb_fake import make_fake_couchdb
 FIXTURE = json.loads(Path('tests/fixtures/headers_upstream.json').read_text())
 
 
+def patch_s3_transport(monkeypatch, storage, send):
+    """Answer both SDK clients: reads/conditional creates and the one-attempt
+    unconditional put. Patching one would send the other to the endpoint."""
+    for client in {storage._client, storage._write_client}:
+        monkeypatch.setattr(client._endpoint.http_session, 'send', send)
+
+
 def env_for(backend):
     if backend == 'couchdb':
         return dict(COUCHDB_ENV)
@@ -119,12 +126,13 @@ def test_s3_signed_wire_all_operations(style, monkeypatch):
     storage = Boto3ObjectStorage(cfg)
     seen = []
     signed = []
-    storage._client.meta.events.register('before-send.s3', lambda request, **kw: signed.append(dict(request.headers)))
+    for client in {storage._client, storage._write_client}:
+        client.meta.events.register('before-send.s3', lambda request, **kw: signed.append(dict(request.headers)))
     def send(request):
         seen.append(request)
         body = b'<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>' if '?list-type=' in request.url else (b'data' if request.method == 'GET' else b'')
         return AWSResponse(request.url, 200, {'content-length':str(len(body))}, Raw(body))
-    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
+    patch_s3_transport(monkeypatch, storage, send)
     assert storage.get('key') == b'data'
     storage.put('key', b'data')
     assert storage.put_if_absent('key', b'data') == 'created'
@@ -164,7 +172,7 @@ def test_s3_error_hides_header(monkeypatch, caplog):
     storage = Boto3ObjectStorage(replace(make_cfg(), custom_headers=(('X-Proxy',secret),)))
     def fail(request):
         raise EndpointConnectionError(endpoint_url=secret)
-    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', fail)
+    patch_s3_transport(monkeypatch, storage, fail)
     for action in [lambda:storage.get('key'), lambda:storage.put('key',b'x'), lambda:storage.put_if_absent('key',b'x'), lambda:storage.exists('key'), lambda:storage.list()]:
         with pytest.raises(StorageError) as caught:
             action()
@@ -230,7 +238,7 @@ def test_s3_default_path_wire(monkeypatch):
     def send(request):
         seen.append(request)
         return AWSResponse(request.url, 200, {}, Raw(b''))
-    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
+    patch_s3_transport(monkeypatch, storage, send)
     storage.exists('key')
     assert seen[0].url == 'https://objects.example/test-bucket/testprefix/key'
 
@@ -243,7 +251,7 @@ def test_s3_debug_error_never_emits_credentials(operation, monkeypatch, caplog):
     storage = Boto3ObjectStorage(replace(make_cfg(), custom_headers=(('X-Proxy',secret),)))
     def fail(request):
         raise EndpointConnectionError(endpoint_url=secret)
-    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', fail)
+    patch_s3_transport(monkeypatch, storage, fail)
     with caplog.at_level(logging.DEBUG), pytest.raises(StorageError) as caught:
         getattr(storage, operation)(*({'get':('k',), 'put':('k',b'x'), 'put_if_absent':('k',b'x'), 'exists':('k',), 'list':()}[operation]))
     assert secret not in str(caught.value) + caplog.text
@@ -314,7 +322,7 @@ async def test_s3_transport_error_tool_boundary(monkeypatch, caplog, tmp_path):
     storage = Boto3ObjectStorage(replace(make_cfg(), custom_headers=(('X-Proxy',secret),)))
     def fail(request):
         raise EndpointConnectionError(endpoint_url=secret)
-    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', fail)
+    patch_s3_transport(monkeypatch, storage, fail)
     backend = JournalBackend(storage, tmp_path)
     monkeypatch.setattr(server, 'backend', backend)
     try:
@@ -390,7 +398,7 @@ async def test_journal_conditional_fallback_on_signed_wire(style, tmp_path, monk
         else:
             body = objects[key] if request.method == 'GET' else b''
         return AWSResponse(request.url, status, {'content-length':str(len(body))}, Raw(body))
-    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
+    patch_s3_transport(monkeypatch, storage, send)
     peer._object_storage = storage
     try:
         await peer.write_note('proxy.md','body',create=True)
@@ -492,7 +500,7 @@ def test_final_s3_framing_with_safe_custom_headers(style, monkeypatch):
         body = request.body.read() if hasattr(request.body, 'read') else request.body
         sent.append((request, body))
         return AWSResponse(request.url, 200, {}, Raw(b''))
-    monkeypatch.setattr(storage._client._endpoint.http_session, 'send', send)
+    patch_s3_transport(monkeypatch, storage, send)
     storage.put('probe', b'123456789')
     request, body = sent[0]
     assert urlsplit(request.url).hostname == ('objects.example' if style else 'test-bucket.objects.example')

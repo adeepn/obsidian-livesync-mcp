@@ -148,23 +148,47 @@ are exposed, never header names or values.
 ## Transport policy
 
 S3_CONNECT_TIMEOUT_SECONDS=5 and S3_READ_TIMEOUT_SECONDS=30 accept positive
-finite seconds; raise and restart for slow healthy storage. S3_MAX_ATTEMPTS=1
-accepts a positive integer and includes the initial attempt. Upstream
-`MinioStorageAdapter.ts:70-80` configures four attempts. Set S3_MAX_ATTEMPTS=4
-to allow that count on list/get/exists and conditional put_if_absent.
+finite seconds; raise and restart for slow healthy storage. S3_MAX_ATTEMPTS=4
+accepts a positive integer and includes the initial attempt; it is the count
+upstream `MinioStorageAdapter.ts:70-80` configures. S3_MAX_ATTEMPTS=1 restores
+a single attempt on list/get/exists and conditional put_if_absent. The count
+applies to quick failures: a connection the store refuses, closes or resets,
+a response it asks to repeat, each returned within S3_CONNECT_TIMEOUT_SECONDS
+of the call's beginning. A timeout, or a failure that returns later, is not
+repeated with any count; upstream repeats both, which is a difference.
 
 | Call | SDK attempt policy | Lost-response consequence |
 | --- | --- | --- |
-| list / get / exists | Configured count | Safe read repetition; final failure remains unavailable |
-| put_if_absent | Configured count | A retried 412 triggers exact byte read-back at the original key: identical bytes confirm that publication; absent, different or unreadable bytes retain the recovery record and report Outcome unknown. Only a non-retried collision allocates another candidate. Terminal failures retain outcome unknown because an earlier attempt may have succeeded |
+| list / get / exists | Configured count, none after a timeout | Safe read repetition; final failure remains unavailable |
+| put_if_absent | Configured count, none after a timeout | A retried 412 triggers exact byte read-back at the original key: identical bytes confirm that publication; absent, different or unreadable bytes retain the recovery record and report Outcome unknown. Only a non-retried collision allocates another candidate. A transport failure that ends several attempts, or a response that follows a retry, retains outcome unknown because an earlier attempt may have succeeded |
 | unconditional put (exists+put fallback) | Always one | Outcome unknown; publication stops without retry; re-read before deciding to retry |
 
-The default stays one because an accepted upload with a lost response is
-ambiguous. Hidden unconditional retries could conceal that outcome. Conditional
-retries cannot overwrite an existing key, but can leave an extra immutable
-journal candidate after a lost response. This does not remove the fallback's
-exists+put race on providers without conditional-write support. Custom headers
-and timeouts apply to both SDK clients.
+With any count, a failure that proves nothing was applied is reported as not
+applied: a 4xx response other than 408 with no retry before it, a connection
+that could not be made on the only attempt, a request the SDK did not send.
+
+Reads and conditional creates default to the device's four attempts, so a
+connection the store closes or refuses is repeated instead of failing the tool
+call. One attempt was the default while an accepted upload with a lost
+response was ambiguous; that holds for the unconditional put only, which
+always stays at one attempt. Conditional retries cannot overwrite an existing
+key, but can leave an extra immutable journal candidate after a lost response.
+This does not remove the fallback's exists+put race on providers without
+conditional-write support. Custom headers and timeouts apply to both SDK
+clients.
+
+An S3 call runs on the server's event loop: while it waits, no other request
+is served. The timeouts bound one attempt, not the whole call: 5 s to
+connect and 30 s of silence between two reads of a response, with the
+lookup of the endpoint and each of its addresses outside that count. Only a
+quick failure is repeated, one that returned within S3_CONNECT_TIMEOUT_SECONDS
+of the call's beginning, the time allowed to make one connection. A timeout
+exception, or a failure that returned later, ends the call whatever the
+count. A repeat is decided only while the call is still within that budget;
+its backoff and the attempt that follows are not bounded by it, so a slow
+store never has its wait repeated. Each repeat waits the SDK's backoff: under
+half a second for transport failures, up to 7 s for throttling responses and
+up to 5 s more per retry when the store sends x-amz-retry-after.
 
 An unsupported-conditional response after a lost-response retry is also outcome
 unknown; it cannot safely select the exists+put fallback. A first-attempt
