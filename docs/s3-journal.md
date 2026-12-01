@@ -163,8 +163,8 @@ count; upstream repeats a timed-out call, which is a difference.
 | unconditional put (exists+put fallback) | Always one | Outcome unknown; publication stops without retry; re-read before deciding to retry |
 
 With any count, a failure that proves nothing was applied is reported as not
-applied: a 4xx response with no retry before it, a connection that could not
-be made, a request the SDK did not send.
+applied: a 4xx response other than 408 with no retry before it, a connection
+that could not be made on the only attempt, a request the SDK did not send.
 
 Reads and conditional creates default to the device's four attempts, so a
 connection the store closes or refuses is repeated instead of failing the tool
@@ -177,11 +177,14 @@ conditional-write support. Custom headers and timeouts apply to both SDK
 clients.
 
 An S3 call runs on the server's event loop: while it waits, no other request
-is served. A timed-out call waits its timeout once whatever the count: about
-5 s to connect, about 30 s for a response. Failures that return quickly are
+is served. The timeouts bound one attempt, not the whole call: 5 s to
+connect and 30 s of silence between two reads of a response, with the
+lookup of the endpoint and each of its addresses outside that count. A
+timeout exception ends the call whatever the count. Any other failure is
 repeated up to the count with the SDK's backoff: under half a second for
 transport failures, up to 7 s for throttling responses and up to 5 s more per
-retry when the store sends x-amz-retry-after.
+retry when the store sends x-amz-retry-after. A store that fails only after a
+long wait has that wait repeated up to the count.
 
 An unsupported-conditional response after a lost-response retry is also outcome
 unknown; it cannot safely select the exists+put fallback. A first-attempt

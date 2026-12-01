@@ -128,7 +128,7 @@ combination. [Source inventory and caveats](superpowers/specs/2026-11-23-setting
 | Plugin sync / `usePluginSyncV2` | `ps:` namespace / Boolean | Not supported | Service documents excluded from ordinary tools |
 | Tweak mismatch/auto-accept flags | Boolean | Deliberate difference | Local env policy; no device registration or PREFERRED publication |
 | YAML anchors / aliases | Note bytes, parsed by host tools | Properties supported | Memoised projection; [expanded-node/byte/depth budgets](frontmatter-properties.md) affect only properties/tags |
-| Transport deadlines / SDK attempts; a timed-out S3 call is not repeated | Device-local configuration | Local overrides | See environment table; unconditional S3 publication always single attempt; upstream repeats a timed-out call |
+| S3 transport (no plugin setting) | SDK with four attempts, delays of 1.1 s, 2.1 s and 3.1 s; a timed-out call is repeated, a certificate failure is not | SDK with `S3_MAX_ATTEMPTS` attempts (four by default), its own retry set and jittered backoff; the peer ends the call on a timeout exception and repeats a certificate failure | Deliberate difference: no setting restores the plugin's set or schedule. A timed-out call is not repeated because an S3 call blocks the server's event loop; unconditional publication is always one attempt. See [transport policy](s3-journal.md#transport-policy) |
 | Reflection/request/cache/concurrency tuning | Various local device options | Not supported as device settings | No host reflection or plugin request engine; [full inventory](superpowers/specs/2026-11-23-settings-parity.md#ж-other-tweak_values-and-production-evidence-boundary) |
 
 Real-server coverage includes the 60-row pairwise matrix on both backends.
@@ -149,7 +149,9 @@ all are configurable in the environment table. CouchDB pool waits now use the
 I/O value. S3 reads and conditional creates default to the plugin's four SDK
 attempts; S3_MAX_ATTEMPTS=1 restores a single attempt. Unconditional fallback
 PUT always uses one attempt. A timed-out call is not repeated: an S3 call runs
-on the server's event loop and waits its timeout once whatever the count. See
+on the server's event loop, and a timeout exception ends it whatever the
+count. The timeouts bound one attempt, 5 s to connect and 30 s of silence
+between reads, not the whole call. See
 [retry and lost-response semantics](s3-journal.md#transport-policy).
 
 [Dated acceptance corrections](upstream-pin.md#2026-11-25-acceptance-corrections).
