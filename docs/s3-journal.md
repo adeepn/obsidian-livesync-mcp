@@ -170,11 +170,13 @@ conditional-write support. Custom headers and timeouts apply to both SDK
 clients.
 
 An S3 call runs on the server's event loop: while it waits, no other request
-is served. With four attempts a failing call takes its timeout four times
-plus the SDK's backoff (under half a second for transport failures, up to
-7 s for throttling responses): about 20 s when the endpoint cannot be reached
-(connect timeout 5 s) and about 2 min when it accepts the connection and does
-not answer (read timeout 30 s). S3_MAX_ATTEMPTS=1 bounds both at one timeout.
+is served. With four attempts a failing call takes its timeout four times plus
+the SDK's backoff: about 20 s when the endpoint cannot be reached (connect
+timeout 5 s) and about 2 min when it accepts the connection and does not
+answer (read timeout 30 s). The backoff is under half a second for transport
+failures and up to 7 s for throttling responses, plus up to 5 s more per retry
+when the store sends x-amz-retry-after. S3_MAX_ATTEMPTS=1 takes the timeout
+once instead.
 
 An unsupported-conditional response after a lost-response retry is also outcome
 unknown; it cannot safely select the exists+put fallback. A first-attempt
